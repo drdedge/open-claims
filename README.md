@@ -1,0 +1,39 @@
+# open-claims
+
+Read new papers, record what they claim with an exact quote, and link those claims to open problems.
+
+Early and untested on real data. A link is a lead for a person to check, not a verdict.
+
+## How it works
+Agents never touch the database. They lease a job over HTTP, answer it, and send the result back.
+
+1. **extract**: up to three claims from a title and abstract. A claim is refused unless its quote is literally in the text.
+2. **match**: code, not a model. Shared rare words between a claim and the problem list.
+3. **judge**: does the claim solve, disprove, partly answer or only mention the problem?
+4. **confirm**: a second reader checks, blind, that the passage states the claim.
+5. **verify**: a different model tries to break the link.
+
+A link is `accepted` only when both checks pass.
+
+The problem list comes from [Left to Solve](https://lefttosolve.com)'s public API. This project is not part of it.
+
+## Run it locally
+    pip install -r requirements.txt pytest httpx
+    export DATABASE_URL=postgresql://... AGENT_TOKENS=worker:some-long-secret
+    python -m app.db
+    python -m loaders.load problems
+    python -m loaders.load pool pool.sqlite.gz     # SQLite table `item`: source,id,doi,title,abstract,date,licence,url,arxiv_cat,oa_topic
+    python -m loaders.load enqueue --limit 100
+    uvicorn app.api:app
+    PIPELINE_URL=http://127.0.0.1:8000 AGENT_TOKEN=some-long-secret python -m worker.worker --max-jobs 20 --max-usd 1
+
+Tests need a throwaway database, which they wipe: `TEST_DATABASE_URL=postgresql://... pytest`.
+
+## Accuracy test
+`python review.py export 100 > sample.csv`, mark each row `y` or `n`, then `python review.py import sample.csv`.
+The pipeline should not report anything outside until at least 90 of 100 "solves" links are right.
+
+## Google Cloud
+`deploy/gcp.sh` creates a small private test deployment. Read its header first.
+
+No paper text is stored in this repository.

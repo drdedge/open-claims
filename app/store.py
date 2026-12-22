@@ -1,0 +1,134 @@
+"""Job queue and the rules for accepting results. Every write goes through here."""
+import hashlib, json, os, secrets
+from psycopg.types.json import Jsonb
+
+MAX_ATTEMPTS = 3
+
+class Refused(Exception):
+    """The result is not accepted. status is the HTTP status."""
+    def __init__(self, msg, status=422): super().__init__(msg); self.status = status
+
+def event(db, kind, ref, **data):
+    db.execute('insert into event(kind,ref,data) values(%s,%s,%s)', (kind, str(ref), Jsonb(data)))
+
+def enqueue(db, kind, key, payload, priority=0):
+    r = db.execute('insert into job(kind,key,payload,priority) values(%s,%s,%s,%s) on conflict(kind,key) do nothing returning id',
+                   (kind, key, Jsonb(payload), priority)).fetchone()
+    return r and r['id']
+
+def lease(db, agent, kinds, n=1, seconds=600):
+    token = secrets.token_hex(16)
+    if month_spend(db) >= float(os.environ.get('MAX_MODEL_USD', '30')): return []   # the monthly stop
+    with db.transaction():
+        db.execute("update job set status='failed', error='lease expired too often' where status='leased' and expires_at<now() and attempts>=%s", (MAX_ATTEMPTS,))
+        return db.execute("""update job set status='leased', lease_token=%s, leased_by=%s, attempts=attempts+1,
+              expires_at=now()+make_interval(secs=>%s)
+            where id in (select id from job where kind=any(%s) and (status='queued' or (status='leased' and expires_at<now()))
+                         order by priority desc, id for update skip locked limit %s)
+            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, list(kinds), n)).fetchall()
+
+def month_spend(db):
+    r = db.execute("select usd from spend where month=to_char(now(),'YYYY-MM')").fetchone()
+    return r['usd'] if r else 0.0
+
+def add_spend(db, usd):
+    """Counted whether or not the answer is accepted: it was paid for either way."""
+    need(0 <= usd <= 20, 'cost out of range')
+    db.execute("insert into spend values(to_char(now(),'YYYY-MM'),%s) on conflict(month) do update set usd=spend.usd+excluded.usd", (usd,))
+
+def heartbeat(db, job_id, token, seconds=600):
+    r = db.execute("update job set expires_at=now()+make_interval(secs=>%s) where id=%s and lease_token=%s and status='leased' and expires_at>now() returning expires_at",
+                   (seconds, job_id, token)).fetchone()
+    if not r: raise Refused('lease is gone', 409)
+    return r['expires_at']
+
+def complete(db, job_id, token, result, model):
+    """Accept one result, once, from the current lease holder."""
+    with db.transaction():
+        job = db.execute("select * from job where id=%s for update", (job_id,)).fetchone()
+        if not job or job['status'] != 'leased' or job['lease_token'] != token: raise Refused('not your lease', 409)
+        if not model: raise Refused('model is required')
+        out = HANDLERS[job['kind']](db, job['payload'], result, model)
+        db.execute("update job set status='done', result=%s, done_at=now() where id=%s", (Jsonb(result), job_id))
+        event(db, job['kind'] + '_done', job_id, model=model, agent=job['leased_by'])
+        return out
+
+def fail(db, job_id, token, error):
+    r = db.execute("""update job set status=case when attempts>=%s then 'failed' else 'queued' end, error=%s, lease_token=null
+          where id=%s and lease_token=%s and status='leased' returning status""", (MAX_ATTEMPTS, error[:500], job_id, token)).fetchone()
+    if not r: raise Refused('not your lease', 409)
+    return r['status']
+
+def need(cond, msg):
+    if not cond: raise Refused(msg)
+
+def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
+    """Store a claim only if its quote is literally in the passage. Offsets are computed here, in UTF-8 bytes."""
+    need(c.get('quote') and c.get('statement'), 'empty quote or statement')
+    raw, q = text.encode(), c['quote'].encode()
+    start = raw.find(q)
+    if start < 0: event(db, 'quote_rejected', paper_id, quote=c['quote'][:200], model=model); return None
+    need(c.get('kind') in ('result', 'open_question'), 'bad kind')
+    need(c.get('settles_by') in ('proof', 'computation', 'experiment'), 'bad settles_by')
+    rec = {'paper': paper_id, 'passage_sha256': passage_sha, 'start': start, 'end': start + len(q), 'kind': c['kind']}
+    sha = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
+    r = db.execute("""insert into claim(sha256,paper_id,passage_sha256,start_byte,end_byte,quote,kind,statement,settles_by,reader_model,reader_prompt)
+          values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing returning sha256""",
+          (sha, paper_id, passage_sha, start, start + len(q), c['quote'], c['kind'], c['statement'], c['settles_by'], model, prompt)).fetchone()
+    return r and sha
+
+def on_extract(db, p, result, model):
+    claims = result.get('claims')
+    need(isinstance(claims, list) and len(claims) <= 3, 'claims must be a list of at most 3')
+    text = db.execute('select text from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['text']
+    shas = [add_claim(db, p['paper'], p['passage_sha256'], text, c, model, 'extract-v1') for c in claims]
+    from .match import match_claim
+    for sha in filter(None, shas): match_claim(db, sha)
+    return {'claims': [s for s in shas if s], 'rejected': sum(s is None for s in shas)}
+
+def on_judge(db, p, result, model):
+    rel = result.get('relation')
+    need(rel in ('solves', 'disproves', 'weaker', 'mentions', 'unrelated'), 'bad relation')
+    r = db.execute("""insert into link(claim_sha256,problem_id,relation,reason,judge_model,match_score) values(%s,%s,%s,%s,%s,%s)
+          on conflict(claim_sha256,problem_id) do nothing returning id""",
+          (p['claim_sha256'], p['problem_id'], rel, str(result.get('reason', ''))[:2000], model, p['score'])).fetchone()
+    if r and rel in ('solves', 'disproves', 'weaker'):
+        reader = db.execute('select reader_model from claim where sha256=%s', (p['claim_sha256'],)).fetchone()['reader_model']
+        enqueue(db, 'confirm', p['claim_sha256'], {'claim_sha256': p['claim_sha256'], 'not_model': reader}, p['score'])
+        enqueue(db, 'verify', str(r['id']), {'link_id': r['id'], 'not_model': model}, p['score'])
+    return {'link': r and r['id']}
+
+def on_confirm(db, p, result, model):
+    need(result.get('verdict') in ('stated', 'not_stated', 'stated_differently'), 'bad verdict')
+    db.execute('insert into claim_check(claim_sha256,verdict,reader_model,reader_prompt) values(%s,%s,%s,%s)',
+               (p['claim_sha256'], result['verdict'], model, 'confirm-v1'))
+    return {}
+
+def on_verify(db, p, result, model):
+    need(result.get('verdict') in ('agree', 'reject'), 'bad verdict')
+    need(model != p['not_model'], 'verifier must be a different model from the judge')
+    db.execute('insert into link_check(link_id,verdict,reason,model) values(%s,%s,%s,%s)',
+               (p['link_id'], result['verdict'], str(result.get('reason', ''))[:2000], model))
+    return {}
+
+HANDLERS = {'extract': on_extract, 'judge': on_judge, 'confirm': on_confirm, 'verify': on_verify}
+
+def inputs(db, job):
+    """What the agent is shown. A confirm reader never sees the first reader's reasoning."""
+    k, p = job['kind'], job['payload']
+    one = lambda q, *a: db.execute(q, a).fetchone()
+    if k == 'extract':
+        return {'passage': one('select text from passage where sha256=%s', p['passage_sha256'])['text']}
+    if k == 'confirm':
+        r = one('select c.statement, s.text from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=%s', p['claim_sha256'])
+        return {'passage': r['text'], 'claim': r['statement']}
+    if k == 'judge':
+        c = one('select c.statement, c.quote, s.text from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=%s', p['claim_sha256'])
+        pr = one('select title, text from problem where id=%s', p['problem_id'])
+    else:
+        l = one('select l.*, c.statement, c.quote, s.text, pr.title, pr.text as ptext from link l join claim c on c.sha256=l.claim_sha256 '
+                'join passage s on s.sha256=c.passage_sha256 join problem pr on pr.id=l.problem_id where l.id=%s', p['link_id'])
+        c, pr = l, {'title': l['title'], 'text': l['ptext']}
+    out = {'passage': c['text'], 'claim': c['statement'], 'quote': c['quote'], 'problem_title': pr['title'], 'problem': pr['text']}
+    if k == 'verify': out['relation'] = c['relation']
+    return out

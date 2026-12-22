@@ -1,0 +1,99 @@
+"""Needs a throwaway Postgres in TEST_DATABASE_URL (its public schema is dropped)."""
+import json, os, sqlite3, concurrent.futures as cf
+import pytest
+from fastapi.testclient import TestClient
+
+os.environ['DATABASE_URL'] = os.environ['TEST_DATABASE_URL']
+os.environ['AGENT_TOKENS'] = 'a1:secret'
+from app import db as database, store, match
+from app.api import app
+from loaders import load
+from worker.worker import run
+import review
+
+H = {'X-Agent-Token': 'secret'}
+ABSTRACT = 'We prove that every ell-graph is a suppressor of selection for the Birth-death Moran process.'
+
+@pytest.fixture
+def db(tmp_path):
+    with database.connect() as c:
+        c.execute('drop schema public cascade; create schema public'); database.migrate(c)
+        load.add_problem(c, 'p1', 'biology', 'Are all ell-graphs suppressors of selection for the Birth-death Moran process?',
+                         'Prove every ell-graph on 2n+2 vertices is a suppressor of selection.', [], 'https://example/p1', False)
+        for i in range(30):
+            load.add_problem(c, f'x{i}', 'open', f'Unrelated zeta{i} topic', f'lattice{i} gadget{i}', [], 'https://example/x', False)
+        match.rebuild_df(c)
+        s = sqlite3.connect(tmp_path / 'pool.sqlite')
+        s.execute('create table item(source text,id text,doi text,title text,abstract text,date text,licence text,url text,arxiv_cat text,oa_topic text)')
+        s.execute('insert into item values(?,?,?,?,?,?,?,?,?,?)', ('arxiv', '2611.1', None, 'Moran suppressors', ABSTRACT, '2026-12-01', None, 'https://arxiv.org/abs/2611.1', 'q-bio.PE math.PR', None))
+        s.commit(); s.close()
+        assert load.load_pool(c, str(tmp_path / 'pool.sqlite')) == 1
+        assert load.load_pool(c, str(tmp_path / 'pool.sqlite')) == 0      # safe to repeat
+        assert load.enqueue_extract(c) == 1 and load.enqueue_extract(c) == 0
+        yield c
+
+def fake(models):
+    def answer(kind, i):
+        out = {'extract': {'claims': [{'quote': 'every ell-graph is a suppressor of selection', 'kind': 'result', 'settles_by': 'proof',
+                                       'statement': 'Every ell-graph is a suppressor of selection for the Birth-death Moran process.'},
+                                      {'quote': 'words that are not there', 'kind': 'result', 'settles_by': 'proof', 'statement': 'made up'}]},
+               'judge': {'relation': 'solves', 'reason': 'same statement'}, 'confirm': {'verdict': 'stated'},
+               'verify': {'verdict': 'agree', 'reason': 'ok'}}[kind]
+        return out, models[kind], 0.001, None
+    return answer
+
+def client_call(client):
+    def call(path, body):
+        r = client.post(path, json=body, headers=H); r.raise_for_status(); return r.json()
+    return call
+
+def test_end_to_end(db, tmp_path):
+    c = TestClient(app)
+    run(['extract', 'judge', 'confirm', 'verify'], 20, 1, fake({'extract': 'm-small', 'judge': 'm-mid', 'confirm': 'm-mid', 'verify': 'm-big'}), client_call(c))
+    links = c.get('/links', headers=H).json()
+    assert [(l['problem'], l['relation']) for l in links] == [('p1', 'solves')]
+    assert c.get('/links?topic=math.PR', headers=H).json() and not c.get('/links?topic=cs.AI', headers=H).json()
+    claim = db.execute('select * from claim').fetchall()
+    assert len(claim) == 1                                             # the invented quote was refused
+    text = db.execute('select text from passage').fetchone()['text'].encode()
+    assert text[claim[0]['start_byte']:claim[0]['end_byte']].decode() == claim[0]['quote']
+    with open(tmp_path / 's.csv', 'w') as f: assert review.export(db, out=f) == 1
+    p = tmp_path / 's.csv'; lines = p.read_text().splitlines(); lines[1] = lines[1].rstrip(',') + ',y,'
+    p.write_text('\n'.join(lines))
+    assert review.import_(db, p) == {'n': 1, 'ok': 1}
+
+def test_same_model_cannot_verify(db):
+    c = TestClient(app)
+    run(['extract', 'judge'], 10, 1, fake({'extract': 'm-small', 'judge': 'm-mid'}), client_call(c))
+    j = c.post('/jobs/lease', json={'kinds': ['verify']}, headers=H).json()[0]
+    r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm-mid', 'result': {'verdict': 'agree'}}, headers=H)
+    assert r.status_code == 422 and c.get('/links', headers=H).json() == []
+
+def test_leases(db):
+    def one(i):
+        with database.connect() as c: return [j['id'] for j in store.lease(c, f'w{i}', ['extract'])]
+    with cf.ThreadPoolExecutor(8) as ex: got = [x for r in ex.map(one, range(8)) for x in r]
+    assert len(got) == 1                                               # one job, one holder
+    job = db.execute('select * from job where id=%s', (got[0],)).fetchone()
+    db.execute("update job set expires_at=now()-interval '1 second'")
+    new = store.lease(db, 'late', ['extract'])[0]
+    with pytest.raises(store.Refused): store.complete(db, job['id'], job['lease_token'], {'claims': []}, 'm')
+    store.complete(db, new['id'], new['lease_token'], {'claims': []}, 'm')
+    with pytest.raises(store.Refused): store.complete(db, new['id'], new['lease_token'], {'claims': []}, 'm')   # only once
+
+def test_monthly_spend_stop(db, monkeypatch):
+    monkeypatch.setenv('MAX_MODEL_USD', '1')
+    c = TestClient(app)
+    j = c.post('/jobs/lease', json={'kinds': ['extract']}, headers=H).json()[0]
+    c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm', 'cost_usd': 1.5,
+                                            'result': {'claims': []}}, headers=H)
+    db.execute("update job set status='queued'")
+    assert c.post('/jobs/lease', json={'kinds': ['extract']}, headers=H).json() == []
+
+def test_auth_and_bad_result(db):
+    c = TestClient(app)
+    assert c.post('/jobs/lease', json={'kinds': ['extract']}).status_code == 401
+    j = c.post('/jobs/lease', json={'kinds': ['extract']}, headers=H).json()[0]
+    r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm', 'result': {'claims': 'no'}}, headers=H)
+    assert r.status_code == 422
+    assert db.execute('select status from job where id=%s', (j['id'],)).fetchone()['status'] == 'leased'

@@ -1,0 +1,106 @@
+"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N]"""
+import argparse, gzip, hashlib, json, pathlib, shutil, sqlite3, tempfile, time, urllib.error, urllib.request
+from app import db as database, store
+from app.match import terms, rebuild_df, match_claim
+
+SITE = 'https://lefttosolve.com'
+
+def paper_id(source, ident, doi):
+    if source == 'arxiv': return 'arxiv:' + ident
+    return 'doi:' + doi.lower() if doi else f'{source}:{ident}'
+
+def add_passage(db, text):
+    sha = hashlib.sha256(text.encode()).hexdigest()
+    db.execute('insert into passage values(%s,%s) on conflict do nothing', (sha, text))
+    return sha
+
+def load_pool(db, path, limit=0, source=None):
+    with tempfile.TemporaryDirectory() as tmp:
+        if path.endswith('.gz'):
+            out = pathlib.Path(tmp) / 'pool.sqlite'
+            with gzip.open(path) as a, open(out, 'wb') as b: shutil.copyfileobj(a, b)
+            path = str(out)
+        src = sqlite3.connect(f'file:{path}?mode=ro', uri=True); src.row_factory = sqlite3.Row
+        cols = {r[1] for r in src.execute('pragma table_info(item)')}
+        q = 'select * from item' + (' where source=?' if source else '') + ' order by date desc' + (f' limit {int(limit)}' if limit else '')
+        n = 0
+        with db.transaction():
+            for r in src.execute(q, (source,) if source else ()):
+                if not r['title'] or not r['abstract']: continue
+                sha = add_passage(db, r['title'] + '\n\n' + r['abstract'])
+                topics = (r['arxiv_cat'] or '').replace(';', ' ').split() if 'arxiv_cat' in cols else []
+                n += db.execute("""insert into paper(id,source,doi,title,date,licence,url,topics,openalex_topic,passage_sha256)
+                      values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict(id) do nothing""",
+                      (paper_id(r['source'], r['id'], r['doi']), r['source'], r['doi'], r['title'], r['date'], r['licence'], r['url'],
+                       topics, r['oa_topic'] if 'oa_topic' in cols else None, sha)).rowcount
+        return n
+
+def fetch(url):
+    req = urllib.request.Request(url, headers={'User-Agent': 'open-claims/0.1'})
+    for wait in (1, 10, 30, 90, 0):
+        time.sleep(1)
+        try: return json.load(urllib.request.urlopen(req, timeout=90))
+        except urllib.error.URLError:           # HTTPError included; the last try raises
+            if not wait: raise
+            time.sleep(wait)
+
+def clean(s):
+    """List excerpts can be cut through a character, leaving half of it. Postgres refuses that."""
+    return s.encode('utf-8', 'ignore').decode().replace('\x00', '')
+
+def add_problem(db, pid, kind, title, text, fields, url, solved):
+    title, text = clean(title), clean(text)
+    with db.transaction():
+        db.execute("""insert into problem(id,kind,title,text,fields,url,solved) values(%s,%s,%s,%s,%s,%s,%s)
+              on conflict(id) do update set title=excluded.title,text=excluded.text,solved=excluded.solved,loaded_at=now()""",
+              (pid, kind, title, text, fields, url, solved))
+        db.execute('delete from problem_term where problem_id=%s', (pid,))
+        with db.cursor() as cur:
+            cur.executemany('insert into problem_term values(%s,%s)', [(pid, t) for t in terms(title + ' ' + text)])
+
+def load_problems(db, maximum=0):
+    """Public read API only. Biology has full statements; maths list entries carry an excerpt."""
+    n = 0
+    for p in fetch(SITE + '/api/biology')['problems']:
+        add_problem(db, p['id'], 'biology', p['title'], p.get('statement') or '', [], f'{SITE}/biology/p/{p["id"]}', bool(p.get('solved'))); n += 1
+    for kind in ('open', 'unformalized'):
+        offset = 0
+        while not maximum or n < maximum:
+            d = fetch(f'{SITE}/api/problems?kind={kind}&limit=500&offset={offset}')
+            for p in d['items']:
+                add_problem(db, p['id'], kind, p['title'], p.get('excerpt') or '', p.get('fields') or [], f'{SITE}/p/{p["id"]}',
+                            bool(p.get('solved') or p.get('pending'))); n += 1
+            offset += len(d['items'])
+            if not d['items'] or offset >= d['total']: break
+    rebuild_df(db)
+    return n
+
+def load_claims(db, path, passages):
+    ok = bad = 0
+    for line in open(path, encoding='utf-8'):
+        c = json.loads(line)
+        paper = db.execute('select id from paper where id=%s', (c['paper'],)).fetchone()
+        sha = c['passage_sha256']
+        if not paper or len(sha) != 64 or set(sha) - set('0123456789abcdef'): bad += 1; continue
+        text = (pathlib.Path(passages) / f'{sha}.txt').read_text(encoding='utf-8')
+        if add_passage(db, text) != sha or text.encode()[c['start']:c['end']] != c['quote'].encode(): bad += 1; continue
+        got = store.add_claim(db, c['paper'], sha, text, c, c['reader']['model'], c['reader']['prompt'])
+        if got: match_claim(db, got); ok += 1
+    return ok, bad
+
+def enqueue_extract(db, limit=1000, topic_prefixes=('math', 'q-bio', 'math-ph', 'nlin')):
+    """Step 1 scope is maths and biology. Newest first."""
+    rows = db.execute("""select id, passage_sha256 from paper p where exists(select 1 from unnest(topics) t where split_part(t,'.',1)=any(%s))
+          and not exists(select 1 from job j where j.kind='extract' and j.key=p.passage_sha256||':extract-v1')
+          order by date desc nulls last limit %s""", (list(topic_prefixes), limit)).fetchall()
+    return sum(bool(store.enqueue(db, 'extract', r['passage_sha256'] + ':extract-v1', {'paper': r['id'], 'passage_sha256': r['passage_sha256']})) for r in rows)
+
+if __name__ == '__main__':
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue']); ap.add_argument('paths', nargs='*')
+    ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source'); a = ap.parse_args()
+    with database.connect() as db:
+        database.migrate(db)
+        if a.what == 'pool': print('papers added', load_pool(db, a.paths[0], a.limit, a.source))
+        elif a.what == 'problems': print('problems loaded', load_problems(db, a.max))
+        elif a.what == 'claims': print('claims added, refused', load_claims(db, *a.paths))
+        else: print('extract jobs', enqueue_extract(db, a.limit or 1000))

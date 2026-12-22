@@ -1,0 +1,54 @@
+create table if not exists paper(
+  id text primary key,                       -- 'arxiv:2406.13451' or 'doi:10.5281/zenodo.1'
+  source text not null, doi text, title text not null, date text, licence text, url text,
+  topics text[] not null default '{}',       -- arXiv category codes, primary first
+  openalex_topic text,
+  passage_sha256 text not null,
+  loaded_at timestamptz not null default now());
+create table if not exists passage(           -- title+abstract sized text; full text belongs in object storage
+  sha256 text primary key, text text not null);
+create table if not exists claim(
+  sha256 text primary key, paper_id text not null references paper(id), passage_sha256 text not null references passage(sha256),
+  start_byte int not null, end_byte int not null, quote text not null, kind text not null check (kind in ('result','open_question')),
+  statement text not null, settles_by text not null check (settles_by in ('proof','computation','experiment')),
+  reader_model text not null, reader_prompt text not null, created_at timestamptz not null default now());
+create table if not exists claim_check(       -- blind second reader; append only
+  id bigserial primary key, claim_sha256 text not null references claim(sha256),
+  verdict text not null check (verdict in ('stated','not_stated','stated_differently')),
+  reader_model text not null, reader_prompt text not null, created_at timestamptz not null default now());
+create table if not exists problem(
+  id text primary key, kind text not null, title text not null, text text not null, fields text[] not null default '{}',
+  url text not null, solved boolean not null default false, loaded_at timestamptz not null default now());
+create table if not exists problem_term(problem_id text not null references problem(id) on delete cascade, term text not null,
+  primary key(problem_id, term));
+create index if not exists problem_term_term on problem_term(term);
+create table if not exists term_df(term text primary key, df int not null);
+create table if not exists link(
+  id bigserial primary key, claim_sha256 text not null references claim(sha256), problem_id text not null references problem(id),
+  relation text not null check (relation in ('solves','disproves','weaker','mentions','unrelated')),
+  reason text not null, judge_model text not null, match_score real not null, created_at timestamptz not null default now(),
+  unique(claim_sha256, problem_id));
+create table if not exists link_check(
+  id bigserial primary key, link_id bigint not null references link(id), verdict text not null check (verdict in ('agree','reject')),
+  reason text not null, model text not null, created_at timestamptz not null default now());
+create table if not exists human_label(link_id bigint primary key references link(id), correct boolean not null, note text,
+  labelled_at timestamptz not null default now());
+create table if not exists job(
+  id bigserial primary key, kind text not null check (kind in ('extract','confirm','judge','verify')),
+  key text not null, payload jsonb not null, priority real not null default 0,
+  status text not null default 'queued' check (status in ('queued','leased','done','failed')),
+  attempts int not null default 0, lease_token text, leased_by text, expires_at timestamptz,
+  result jsonb, error text, cost_usd real not null default 0, created_at timestamptz not null default now(), done_at timestamptz,
+  unique(kind, key));
+create table if not exists spend(month text primary key, usd double precision not null default 0);
+create index if not exists job_next on job(kind, priority desc, id) where status in ('queued','leased');
+create table if not exists event(seq bigserial primary key, at timestamptz not null default now(), kind text not null, ref text not null, data jsonb not null default '{}');
+create or replace view link_status as
+ select l.*, case
+   when l.relation in ('mentions','unrelated') then 'not_a_result'
+   when exists(select 1 from link_check v where v.link_id=l.id and v.verdict='reject')
+     or exists(select 1 from claim_check c where c.claim_sha256=l.claim_sha256 and c.verdict<>'stated') then 'rejected'
+   when exists(select 1 from link_check v where v.link_id=l.id and v.verdict='agree')
+    and exists(select 1 from claim_check c where c.claim_sha256=l.claim_sha256 and c.verdict='stated') then 'accepted'
+   else 'pending' end as status
+ from link l;
