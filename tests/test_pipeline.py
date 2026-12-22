@@ -79,6 +79,19 @@ def test_purge_keeps_only_open_licences(db):
     db.execute("update paper set licence='http://arxiv.org/licenses/nonexclusive-distrib/1.0/'")
     assert load.purge(db) == 1 and c.get('/links', headers=H).json()
 
+def test_export_holds_no_text_and_loads_elsewhere(db, tmp_path):
+    from app import transfer
+    c = TestClient(app)
+    run(['extract', 'judge', 'confirm', 'verify'], 20, 1, fake({'extract': 'm-small', 'judge': 'm-mid', 'confirm': 'm-mid', 'verify': 'm-big'}), client_call(c))
+    path = tmp_path / 'r.json.gz'
+    transfer.export(db, path)
+    import gzip
+    assert 'Theorem 1.' not in gzip.open(path, 'rt').read()
+    db.execute('drop schema public cascade; create schema public'); database.migrate(db)
+    transfer.import_(db, path)
+    assert transfer.import_(db, path)['claim'] == 0
+    assert [(l['problem'], l['status']) for l in c.get('/links', headers=H).json()] == [('p1', 'accepted')]
+
 def test_same_model_cannot_verify(db):
     c = TestClient(app)
     run(['extract', 'judge'], 10, 1, fake({'extract': 'm-small', 'judge': 'm-mid'}), client_call(c))

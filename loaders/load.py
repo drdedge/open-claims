@@ -1,6 +1,6 @@
-"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge"""
+"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge | export <file> | import <file>"""
 import argparse, gzip, hashlib, json, pathlib, shutil, sqlite3, tempfile
-from app import db as database, net, store
+from app import db as database, net, store, transfer
 from app.match import add_problem, rebuild_df, match_claim, candidates
 from app.fulltext import full_text
 
@@ -119,7 +119,7 @@ def purge(db):
               where j.payload->>'passage_sha256'=s.sha256 and lower(coalesce(p.licence,'')) ~ '(creativecommons|^cc[- 0])')""").rowcount
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge']); ap.add_argument('paths', nargs='*')
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import']); ap.add_argument('paths', nargs='*')
     ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
     ap.add_argument('--all', action='store_true', help='queue every paper, with no shortlist'); a = ap.parse_args()
     with database.connect() as db:
@@ -128,5 +128,7 @@ if __name__ == '__main__':
         elif a.what == 'problems': print('problems loaded', load_problems(db, a.max))
         elif a.what == 'claims': print('claims added, refused', load_claims(db, *a.paths))
         elif a.what == 'purge': print('texts dropped', purge(db))
+        elif a.what == 'export': print(transfer.export(db, a.paths[0]))
+        elif a.what == 'import': print(transfer.import_(db, a.paths[0]))
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
         else: enqueue_extract(db, a.limit or 100, **({'shortlist': False, 'topic_prefixes': None} if a.all else {}))
