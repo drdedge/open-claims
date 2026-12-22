@@ -79,9 +79,9 @@ def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
 
 def on_extract(db, p, result, model):
     claims = result.get('claims')
-    need(isinstance(claims, list) and len(claims) <= 3, 'claims must be a list of at most 3')
+    need(isinstance(claims, list) and len(claims) <= 5, 'claims must be a list of at most 5')
     text = db.execute('select text from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['text']
-    shas = [add_claim(db, p['paper'], p['passage_sha256'], text, c, model, 'extract-v1') for c in claims]
+    shas = [add_claim(db, p['paper'], p['passage_sha256'], text, c, model, 'extract-v2') for c in claims]
     from .match import match_claim
     for sha in filter(None, shas): match_claim(db, sha)
     return {'claims': [s for s in shas if s], 'rejected': sum(s is None for s in shas)}

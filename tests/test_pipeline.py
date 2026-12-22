@@ -29,7 +29,8 @@ def db(tmp_path):
         s.commit(); s.close()
         assert load.load_pool(c, str(tmp_path / 'pool.sqlite')) == 1
         assert load.load_pool(c, str(tmp_path / 'pool.sqlite')) == 0      # safe to repeat
-        assert load.enqueue_extract(c) == 1 and load.enqueue_extract(c) == 0
+        full = ABSTRACT + '\n\nTheorem 1. ' + ABSTRACT
+        assert load.enqueue_extract(c, get=lambda i, s: full) == 1 and load.enqueue_extract(c, get=lambda i, s: full) == 0
         yield c
 
 def fake(models):
@@ -55,12 +56,28 @@ def test_end_to_end(db, tmp_path):
     assert c.get('/links?topic=math.PR', headers=H).json() and not c.get('/links?topic=cs.AI', headers=H).json()
     claim = db.execute('select * from claim').fetchall()
     assert len(claim) == 1                                             # the invented quote was refused
-    text = db.execute('select text from passage').fetchone()['text'].encode()
+    text = db.execute("select text from passage where level='full'").fetchone()['text'].encode()
     assert text[claim[0]['start_byte']:claim[0]['end_byte']].decode() == claim[0]['quote']
     with open(tmp_path / 's.csv', 'w') as f: assert review.export(db, out=f) == 1
     p = tmp_path / 's.csv'; lines = p.read_text().splitlines(); lines[1] = lines[1].rstrip(',') + ',y,'
     p.write_text('\n'.join(lines))
     assert review.import_(db, p) == {'n': 1, 'ok': 1}
+
+def test_abstract_only_is_never_accepted(db):
+    c = TestClient(app)
+    db.execute("update passage set level='abstract'")
+    run(['extract', 'judge', 'confirm', 'verify'], 20, 1, fake({'extract': 'm-small', 'judge': 'm-mid', 'confirm': 'm-mid', 'verify': 'm-big'}), client_call(c))
+    assert c.get('/links', headers=H).json() == []
+    assert [l['read'] for l in c.get('/links?status=abstract_only', headers=H).json()] == ['abstract']
+
+def test_purge_keeps_only_open_licences(db):
+    c = TestClient(app)
+    assert load.purge(db) == 0                                         # work still queued
+    run(['extract', 'judge', 'confirm', 'verify'], 20, 1, fake({'extract': 'm-small', 'judge': 'm-mid', 'confirm': 'm-mid', 'verify': 'm-big'}), client_call(c))
+    db.execute("update paper set licence='http://creativecommons.org/licenses/by/4.0/'")
+    assert load.purge(db) == 0
+    db.execute("update paper set licence='http://arxiv.org/licenses/nonexclusive-distrib/1.0/'")
+    assert load.purge(db) == 1 and c.get('/links', headers=H).json()
 
 def test_same_model_cannot_verify(db):
     c = TestClient(app)

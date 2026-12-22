@@ -5,8 +5,8 @@ create table if not exists paper(
   openalex_topic text,
   passage_sha256 text not null,
   loaded_at timestamptz not null default now());
-create table if not exists passage(           -- title+abstract sized text; full text belongs in object storage
-  sha256 text primary key, text text not null);
+create table if not exists passage(           -- title+abstract, or the full paper (private; see load.py purge)
+  sha256 text primary key, text text not null, level text not null default 'abstract' check (level in ('abstract','full')));
 create table if not exists claim(
   sha256 text primary key, paper_id text not null references paper(id), passage_sha256 text not null references passage(sha256),
   start_byte int not null, end_byte int not null, quote text not null, kind text not null check (kind in ('result','open_question')),
@@ -48,7 +48,7 @@ create or replace view link_status as
    when l.relation in ('mentions','unrelated') then 'not_a_result'
    when exists(select 1 from link_check v where v.link_id=l.id and v.verdict='reject')
      or exists(select 1 from claim_check c where c.claim_sha256=l.claim_sha256 and c.verdict<>'stated') then 'rejected'
-   when exists(select 1 from link_check v where v.link_id=l.id and v.verdict='agree')
-    and exists(select 1 from claim_check c where c.claim_sha256=l.claim_sha256 and c.verdict='stated') then 'accepted'
-   else 'pending' end as status
+   else case when not exists(select 1 from claim_check c where c.claim_sha256=l.claim_sha256) or not exists(select 1 from link_check v where v.link_id=l.id) then 'pending'
+     when (select s.level from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=l.claim_sha256)='full' then 'accepted'
+     else 'abstract_only' end end as status      -- an abstract can shortlist a paper but never settles a match
  from link l;

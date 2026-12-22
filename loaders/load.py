@@ -1,7 +1,8 @@
-"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N]"""
+"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] | purge"""
 import argparse, gzip, hashlib, json, pathlib, shutil, sqlite3, tempfile, time, urllib.error, urllib.request
 from app import db as database, store
-from app.match import terms, rebuild_df, match_claim
+from app.match import terms, rebuild_df, match_claim, candidates
+from app.fulltext import full_text
 
 SITE = 'https://lefttosolve.com'
 
@@ -9,9 +10,9 @@ def paper_id(source, ident, doi):
     if source == 'arxiv': return 'arxiv:' + ident
     return 'doi:' + doi.lower() if doi else f'{source}:{ident}'
 
-def add_passage(db, text):
+def add_passage(db, text, level='abstract'):
     sha = hashlib.sha256(text.encode()).hexdigest()
-    db.execute('insert into passage values(%s,%s) on conflict do nothing', (sha, text))
+    db.execute('insert into passage values(%s,%s,%s) on conflict(sha256) do update set text=excluded.text', (sha, text, level))
     return sha
 
 def load_pool(db, path, limit=0, source=None):
@@ -88,19 +89,40 @@ def load_claims(db, path, passages):
         if got: match_claim(db, got); ok += 1
     return ok, bad
 
-def enqueue_extract(db, limit=1000, topic_prefixes=('math', 'q-bio', 'math-ph', 'nlin')):
-    """Step 1 scope is maths and biology. Newest first."""
-    rows = db.execute("""select id, passage_sha256 from paper p where exists(select 1 from unnest(topics) t where split_part(t,'.',1)=any(%s))
-          and not exists(select 1 from job j where j.kind='extract' and j.key=p.passage_sha256||':extract-v1')
-          order by date desc nulls last limit %s""", (list(topic_prefixes), limit)).fetchall()
-    return sum(bool(store.enqueue(db, 'extract', r['passage_sha256'] + ':extract-v1', {'paper': r['id'], 'passage_sha256': r['passage_sha256']})) for r in rows)
+def enqueue_extract(db, limit=100, topic_prefixes=('math', 'q-bio', 'math-ph', 'nlin'), get=full_text):
+    """Shortlist on title and abstract, then queue the full paper. Step 1 scope is maths and biology, newest first."""
+    rows = db.execute("""select p.id, p.source, p.title, p.passage_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
+          where exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s))
+          and not exists(select 1 from job j where j.kind='extract' and j.payload->>'paper'=p.id)
+          order by p.date desc nulls last""", (list(topic_prefixes),)).fetchall()
+    n = full = 0
+    for r in rows:
+        if n >= limit: break
+        found = candidates(db, r['text'], k=1)
+        if not found: continue
+        text = get(r['id'], r['source'])
+        sha = add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256']
+        if store.enqueue(db, 'extract', sha + ':extract-v2', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score']):
+            n += 1; full += bool(text)
+    print(f'{n} papers queued, {full} with full text')
+    return n
+
+def purge(db):
+    """Once a paper's jobs are finished, drop full text whose licence is not an open one. Quotes and offsets stay."""
+    return db.execute("""update passage s set text='' where s.level='full' and s.text<>''
+          and not exists(select 1 from job j where j.status in ('queued','leased') and (j.payload->>'passage_sha256'=s.sha256
+              or j.payload->>'claim_sha256' in (select sha256 from claim where passage_sha256=s.sha256)
+              or (j.payload->>'link_id')::bigint in (select l.id from link l join claim c on c.sha256=l.claim_sha256 where c.passage_sha256=s.sha256)))
+          and not exists(select 1 from job j join paper p on p.id=j.payload->>'paper'
+              where j.payload->>'passage_sha256'=s.sha256 and lower(coalesce(p.licence,'')) ~ '(creativecommons|^cc[- 0])')""").rowcount
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue']); ap.add_argument('paths', nargs='*')
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'purge']); ap.add_argument('paths', nargs='*')
     ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source'); a = ap.parse_args()
     with database.connect() as db:
         database.migrate(db)
         if a.what == 'pool': print('papers added', load_pool(db, a.paths[0], a.limit, a.source))
         elif a.what == 'problems': print('problems loaded', load_problems(db, a.max))
         elif a.what == 'claims': print('claims added, refused', load_claims(db, *a.paths))
-        else: print('extract jobs', enqueue_extract(db, a.limit or 1000))
+        elif a.what == 'purge': print('texts dropped', purge(db))
+        else: enqueue_extract(db, a.limit or 100)

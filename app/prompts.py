@@ -5,8 +5,8 @@ S = {'type': 'string'}
 def enum(*v): return {'type': 'string', 'enum': list(v)}
 
 PROMPTS = {
- 'extract': ('extract-v1',
-   'List at most 3 claims a later reader could check or build on. kind "result": the paper says it found or proved it. '
+ 'extract': ('extract-v2',
+   'The passage is a paper, or only its abstract. List at most 5 of its main claims that a later reader could check or build on. kind "result": the paper says it found or proved it. '
    'kind "open_question": the paper says it is not known. quote: exact characters copied from the passage. '
    'statement: one self-contained plain sentence, no stronger than the quote. Zero claims is a valid answer.' + DATA,
    obj(claims={'type': 'array', 'items': obj(quote=S, kind=enum('result', 'open_question'), statement=S,

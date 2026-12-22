@@ -74,8 +74,9 @@ def changes(since: int = 0, limit: int = 500, x_agent_token: str = Header('')):
 def links(status: str = 'accepted', topic: str = '', x_agent_token: str = Header('')):
     agent(x_agent_token)
     with database.connect() as db:
-        return db.execute("""select l.id, l.status, l.relation, l.reason, c.statement, c.quote, p.id paper, p.url paper_url, p.topics,
+        return db.execute("""select l.id, l.status, l.relation, l.reason, c.statement, c.quote, s.level read, p.id paper, p.url paper_url, p.topics,
               pr.id problem, pr.url problem_url from link_status l join claim c on c.sha256=l.claim_sha256
+              join passage s on s.sha256=c.passage_sha256
               join paper p on p.id=c.paper_id join problem pr on pr.id=l.problem_id
               where l.status=%s and (%s='' or %s=any(p.topics)) order by l.match_score desc limit 500""", (status, topic, topic)).fetchall()
 

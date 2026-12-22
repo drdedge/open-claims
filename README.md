@@ -7,13 +7,16 @@ Early and untested on real data. A link is a lead for a person to check, not a v
 ## How it works
 Agents never touch the database. They lease a job over HTTP, answer it, and send the result back.
 
-1. **extract**: up to three claims from a title and abstract. A claim is refused unless its quote is literally in the text.
+0. **shortlist**: code compares each new title and abstract with the problem list. Only shortlisted papers are fetched in full from arXiv or Zenodo.
+1. **extract**: up to five claims from the paper. A claim is refused unless its quote is literally in the text.
 2. **match**: code, not a model. Shared rare words between a claim and the problem list.
 3. **judge**: does the claim solve, disprove, partly answer or only mention the problem?
 4. **confirm**: a second reader checks, blind, that the passage states the claim.
 5. **verify**: a different model tries to break the link.
 
-A link is `accepted` only when both checks pass.
+A link is `accepted` only when both checks pass **and the full paper was read**. If only the abstract could be had, the best it gets is `abstract_only`.
+
+Full text is kept in the private database, never republished. `load.py purge` drops it after checking unless the paper has a Creative Commons licence.
 
 The problem list comes from [Left to Solve](https://lefttosolve.com)'s public API. This project is not part of it.
 
@@ -23,7 +26,7 @@ The problem list comes from [Left to Solve](https://lefttosolve.com)'s public AP
     python -m app.db
     python -m loaders.load problems
     python -m loaders.load pool pool.sqlite.gz     # SQLite table `item`: source,id,doi,title,abstract,date,licence,url,arxiv_cat,oa_topic
-    python -m loaders.load enqueue --limit 100
+    python -m loaders.load enqueue --limit 100    # fetches full papers, about 3 seconds each
     uvicorn app.api:app
     PIPELINE_URL=http://127.0.0.1:8000 AGENT_TOKEN=some-long-secret python -m worker.worker --max-jobs 20 --max-usd 1
 

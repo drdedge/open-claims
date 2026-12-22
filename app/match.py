@@ -26,10 +26,10 @@ def candidates(db, text, k=3, min_score=12.0, min_shared=3):
         order by score desc, t.problem_id limit %s""",
         (max(n, 2), list(terms(text)), n, min_shared, max(n, 2), min(min_score, 2.5 * math.log(max(n, 2))), k)).fetchall()
 
-def match_claim(db, sha):
+def match_claim(db, sha, k=2):
     c = db.execute('select c.statement, c.kind, p.title from claim c join paper p on p.id=c.paper_id where c.sha256=%s', (sha,)).fetchone()
     if c['kind'] != 'result': return 0
-    found = candidates(db, c['title'] + ' ' + c['statement'])
+    found = candidates(db, c['title'] + ' ' + c['statement'], k)
     for f in found:
         enqueue(db, 'judge', f'{sha}:{f["problem_id"]}', {'claim_sha256': sha, 'problem_id': f['problem_id'], 'score': f['score']}, f['score'])
     return len(found)
