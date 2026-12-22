@@ -3,6 +3,7 @@
 #   PROJECT=open-claims-xxxx BILLING=000000-000000-000000 bash deploy/gcp.sh
 # Fixed small sizes: database db-f1-micro with 10 GB that never grows, one API instance at most,
 # one worker task at a time, model spend stopped by the API at MAX_MODEL_USD a month.
+# The web address is public so the dashboard opens in a browser; every page of data needs a token.
 # The budget below only sends alerts. It does not stop spending.
 set -euo pipefail
 : "${PROJECT:?}" "${BILLING:?}"
@@ -39,7 +40,10 @@ g iam service-accounts describe "$SA" >/dev/null 2>&1 || g iam service-accounts 
 for role in roles/cloudsql.client roles/aiplatform.user; do
   g projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$SA" --role=$role --condition=None >/dev/null
 done
-for s in database-url agent-token agent-tokens; do
+if ! secret read-token; then
+  T=$(openssl rand -hex 24); printf '%s' "$T" | put read-token; printf 'viewer:%s' "$T" | put read-tokens; unset T
+fi
+for s in database-url agent-token agent-tokens read-token read-tokens; do
   g secrets add-iam-policy-binding $s --member="serviceAccount:$SA" --role=roles/secretmanager.secretAccessor >/dev/null
 done
 g storage buckets describe "gs://$BUCKET" >/dev/null 2>&1 ||
@@ -53,11 +57,10 @@ g projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$NUM-compu
 IMAGE="$REGION-docker.pkg.dev/$PROJECT/claims/app:$(git rev-parse --short HEAD)"
 g builds submit --tag "$IMAGE" .
 
-g run deploy $SVC --image="$IMAGE" --region=$REGION --service-account="$SA" --no-allow-unauthenticated \
+g run deploy $SVC --image="$IMAGE" --region=$REGION --service-account="$SA" --allow-unauthenticated \
   --min-instances=0 --max-instances=1 --cpu=1 --memory=512Mi --concurrency=10 --timeout=60 \
-  --add-cloudsql-instances="$CONN" --set-secrets=DATABASE_URL=database-url:latest,AGENT_TOKENS=agent-tokens:latest \
+  --add-cloudsql-instances="$CONN" --set-secrets=DATABASE_URL=database-url:latest,AGENT_TOKENS=agent-tokens:latest,READ_TOKENS=read-tokens:latest \
   --set-env-vars=MAX_MODEL_USD=$MAX_MODEL_USD
-g run services add-iam-policy-binding $SVC --region=$REGION --member="serviceAccount:$SA" --role=roles/run.invoker >/dev/null
 
 # The loader. Run with:  gcloud run jobs execute claims-load --args=-m,loaders.load,problems
 g run jobs deploy claims-load --image="$IMAGE" --region=$REGION --service-account="$SA" --tasks=1 --max-retries=0 --task-timeout=3600 \
@@ -72,3 +75,4 @@ g run jobs deploy claims-work --image="$IMAGE" --region=$REGION --service-accoun
   --set-env-vars=PIPELINE_URL="$URL",VERTEX_PROJECT="$PROJECT",VERTEX_REGION=global \
   --command=python --args=-m,worker.worker,--max-jobs,200,--max-usd,5
 echo "done: $URL"
+echo "dashboard token: gcloud secrets versions access latest --secret=read-token --project=$PROJECT"

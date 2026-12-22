@@ -12,7 +12,7 @@ async def lifespan(_):
     with database.connect() as db: database.migrate(db)
     yield
 
-app = FastAPI(title='open-claims', lifespan=lifespan)
+app = FastAPI(title='open-claims', lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
 
 def agent(token: str, read=False):
     """AGENT_TOKENS may write. READ_TOKENS may only look. Both are "name:secret,name:secret"."""

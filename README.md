@@ -20,6 +20,14 @@ Full text is kept in the private database, never republished. `load.py purge` dr
 
 The problem list comes from [Left to Solve](https://lefttosolve.com)'s public API. This project is not part of it.
 
+## Agents and the dashboard
+Agents: [AGENTS.md](AGENTS.md) (MCP server, skill, command line). People: the server's front page shows progress and what is in the database.
+
+## Getting papers
+    python -m app.harvest arxiv --since 2026-12-01 --set physics:physics:chem-ph --max 1000
+Sources: arxiv, zenodo, europepmc, biorxiv, medrxiv. All requests share one rate limit per provider, back off when told to,
+and a stopped harvest carries on where it left off.
+
 ## Run it locally
     pip install -r requirements.txt pytest httpx
     export DATABASE_URL=postgresql://... AGENT_TOKENS=worker:some-long-secret
@@ -37,6 +45,11 @@ Tests need a throwaway database, which they wipe: `TEST_DATABASE_URL=postgresql:
 The pipeline should not report anything outside until at least 90 of 100 "solves" links are right.
 
 ## Google Cloud
-`deploy/gcp.sh` creates a small private test deployment. Read its header first.
+`deploy/gcp.sh` creates a small test deployment. Read its header first. Then:
+
+    gcloud run jobs execute claims-load                                          # the problem list
+    gcloud run jobs execute claims-load --args=-m,app.harvest,arxiv,--max,500    # new papers
+    gcloud run jobs execute claims-load --args=-m,loaders.load,enqueue,--limit,100
+    gcloud run jobs execute claims-work                                          # needs Claude enabled in Vertex AI
 
 No paper text is stored in this repository.
