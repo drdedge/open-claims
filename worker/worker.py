@@ -31,6 +31,12 @@ def http(path, body):
     if os.environ.get('ID_TOKEN'): req.add_header('Authorization', 'Bearer ' + os.environ['ID_TOKEN'])
     return json.load(urllib.request.urlopen(req, timeout=60))
 
+def cloud_run_token(audience):
+    """On Cloud Run the private API also wants Google's identity token, which the machine hands out."""
+    req = urllib.request.Request('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/identity?audience='
+          + audience, headers={'Metadata-Flavor': 'Google'})
+    return urllib.request.urlopen(req, timeout=10).read().decode()
+
 def run(kinds, max_jobs, max_usd, answer, call=http):
     done = spent = 0
     while done < max_jobs and spent < max_usd:
@@ -52,6 +58,7 @@ if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--kinds', default='extract,judge,confirm,verify')
     ap.add_argument('--max-jobs', type=int, default=20); ap.add_argument('--max-usd', type=float, default=1.0); a = ap.parse_args()
     import anthropic
+    if os.environ.get('CLOUD_RUN_JOB'): os.environ['ID_TOKEN'] = cloud_run_token(os.environ['PIPELINE_URL'])
     # On Google Cloud, set VERTEX_PROJECT to bill model calls there. Otherwise the usual Anthropic credentials are used.
     vp = os.environ.get('VERTEX_PROJECT')
     client = anthropic.AnthropicVertex(project_id=vp, region=os.environ.get('VERTEX_REGION', 'global')) if vp else anthropic.Anthropic()

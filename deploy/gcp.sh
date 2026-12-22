@@ -61,4 +61,11 @@ g run jobs deploy claims-load --image="$IMAGE" --region=$REGION --service-accoun
   --cpu=1 --memory=1Gi --set-cloudsql-instances="$CONN" --set-secrets=DATABASE_URL=database-url:latest \
   --add-volume=name=files,type=cloud-storage,bucket="$BUCKET" --add-volume-mount=volume=files,mount-path=/files \
   --command=python --args=-m,loaders.load,problems
-echo "done: $(g run services describe $SVC --region=$REGION --format='value(status.url)')"
+URL=$(g run services describe $SVC --region=$REGION --format='value(status.url)')
+
+# The worker. Run with:  gcloud run jobs execute claims-work      (stops at 200 jobs or $5, whichever comes first)
+g run jobs deploy claims-work --image="$IMAGE" --region=$REGION --service-account="$SA" --tasks=1 --max-retries=0 --task-timeout=3600 \
+  --cpu=1 --memory=512Mi --set-secrets=AGENT_TOKEN=agent-token:latest \
+  --set-env-vars=PIPELINE_URL="$URL",VERTEX_PROJECT="$PROJECT",VERTEX_REGION=global \
+  --command=python --args=-m,worker.worker,--max-jobs,200,--max-usd,5
+echo "done: $URL"
