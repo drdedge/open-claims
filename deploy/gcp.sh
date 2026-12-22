@@ -14,8 +14,8 @@ gcloud billing projects link "$PROJECT" --billing-account="$BILLING" >/dev/null
 g() { gcloud --project="$PROJECT" --quiet "$@"; }
 g services enable run.googleapis.com sqladmin.googleapis.com secretmanager.googleapis.com cloudbuild.googleapis.com \
   artifactregistry.googleapis.com storage.googleapis.com billingbudgets.googleapis.com aiplatform.googleapis.com
-gcloud billing budgets list --billing-account="$BILLING" --filter='displayName=open-claims' --format='value(name)' | grep -q . ||
-  gcloud billing budgets create --billing-account="$BILLING" --display-name=open-claims --budget-amount="$BUDGET" \
+gcloud billing budgets list --billing-project="$PROJECT" --billing-account="$BILLING" --filter='displayName=open-claims' --format='value(name)' | grep -q . ||
+  gcloud billing budgets create --billing-project="$PROJECT" --billing-account="$BILLING" --display-name=open-claims --budget-amount="$BUDGET" \
     --filter-projects="projects/$PROJECT" --threshold-rule=percent=0.5 --threshold-rule=percent=0.9 --threshold-rule=percent=1.0
 
 g sql instances describe $DB >/dev/null 2>&1 || g sql instances create $DB --database-version=POSTGRES_16 --edition=ENTERPRISE \
@@ -47,6 +47,9 @@ g storage buckets describe "gs://$BUCKET" >/dev/null 2>&1 ||
 
 g artifacts repositories describe claims --location=$REGION >/dev/null 2>&1 ||
   g artifacts repositories create claims --repository-format=docker --location=$REGION
+# New projects build as the default compute account, which starts without the right to build.
+NUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
+g projects add-iam-policy-binding "$PROJECT" --member="serviceAccount:$NUM-compute@developer.gserviceaccount.com" --role=roles/cloudbuild.builds.builder --condition=None >/dev/null
 IMAGE="$REGION-docker.pkg.dev/$PROJECT/claims/app:$(git rev-parse --short HEAD)"
 g builds submit --tag "$IMAGE" .
 
