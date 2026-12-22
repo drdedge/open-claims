@@ -4,3 +4,4 @@ psycopg[binary]
 anthropic[vertex]
 beautifulsoup4
 pypdf
+mcp>=2

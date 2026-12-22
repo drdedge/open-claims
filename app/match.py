@@ -1,6 +1,5 @@
 """Cheap candidate search: shared rare words between a claim and the problem index. No model calls."""
 import math, re
-from .store import enqueue
 
 STOP = set('a an the of to in on for and or is are be was were we our that this these those it its with by as at from which '
   'can may not no yes if then than all any each some such has have had show shows shown prove proves proved study paper result '
@@ -12,24 +11,40 @@ def terms(text):
     words = [w[:-1] if len(w) > 4 and w.endswith('s') and not w.endswith('ss') else w for w in words]
     return {w for w in words if len(w) > 2 and not w.isdigit() and w not in STOP}
 
+def clean(s):
+    """List excerpts can be cut through a character, leaving half of it. Postgres refuses that."""
+    return s.encode('utf-8', 'ignore').decode().replace('\x00', '')
+
+def add_problem(db, pid, kind, title, text, fields, url, solved):
+    title, text = clean(title), clean(text)
+    with db.transaction():
+        db.execute("""insert into problem(id,kind,title,text,fields,url,solved) values(%s,%s,%s,%s,%s,%s,%s)
+              on conflict(id) do update set title=excluded.title,text=excluded.text,solved=excluded.solved,loaded_at=now()""",
+              (pid, kind, title, text, fields, url, solved))
+        db.execute('delete from problem_term where problem_id=%s', (pid,))
+        with db.cursor() as cur:
+            cur.executemany('insert into problem_term values(%s,%s)', [(pid, t) for t in terms(title + ' ' + text)])
+
 def rebuild_df(db):
     db.execute('truncate term_df')
     db.execute('insert into term_df select term, count(*) from problem_term group by term')
 
-def candidates(db, text, k=3, min_score=12.0, min_shared=3):
+def candidates(db, text, k=3, min_score=12.0, min_shared=3, not_from=''):
     n = db.execute('select count(*) c from problem where not solved').fetchone()['c']
     if not n: return []
     return db.execute("""select t.problem_id, sum(ln(%s::float/d.df))::float as score, count(*) as shared
         from problem_term t join term_df d using(term) join problem p on p.id=t.problem_id
-        where t.term=any(%s) and not p.solved and d.df <= greatest(%s/20, 20)
+        where t.term=any(%s) and not p.solved
+          and p.id not in (select 'q:'||left(c.sha256,16) from claim c where c.paper_id=%s) and d.df <= greatest(%s/20, 20)
         group by t.problem_id having count(*)>=%s and sum(ln(%s::float/d.df))>=%s
         order by score desc, t.problem_id limit %s""",
-        (max(n, 2), list(terms(text)), n, min_shared, max(n, 2), min(min_score, 2.5 * math.log(max(n, 2))), k)).fetchall()
+        (max(n, 2), list(terms(text)), not_from, n, min_shared, max(n, 2), min(min_score, 2.5 * math.log(max(n, 2))), k)).fetchall()
 
 def match_claim(db, sha, k=2):
-    c = db.execute('select c.statement, c.kind, p.title from claim c join paper p on p.id=c.paper_id where c.sha256=%s', (sha,)).fetchone()
+    c = db.execute('select c.statement, c.kind, c.paper_id, p.title from claim c join paper p on p.id=c.paper_id where c.sha256=%s', (sha,)).fetchone()
     if c['kind'] != 'result': return 0
-    found = candidates(db, c['title'] + ' ' + c['statement'], k)
+    found = candidates(db, c['title'] + ' ' + c['statement'], k, not_from=c['paper_id'])
+    from .store import enqueue
     for f in found:
         enqueue(db, 'judge', f'{sha}:{f["problem_id"]}', {'claim_sha256': sha, 'problem_id': f['problem_id'], 'score': f['score']}, f['score'])
     return len(found)

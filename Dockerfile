@@ -6,7 +6,9 @@ COPY app app
 COPY db db
 COPY loaders loaders
 COPY worker worker
-COPY review.py .
+COPY client client
+COPY web web
+COPY review.py AGENTS.md ./
 RUN useradd -r svc
 USER svc
 CMD ["sh", "-c", "uvicorn app.api:app --host 0.0.0.0 --port ${PORT:-8080}"]

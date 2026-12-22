@@ -1,6 +1,7 @@
 """Job queue and the rules for accepting results. Every write goes through here."""
 import hashlib, json, os, secrets
 from psycopg.types.json import Jsonb
+from .match import add_problem
 
 MAX_ATTEMPTS = 3
 
@@ -75,6 +76,9 @@ def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
     r = db.execute("""insert into claim(sha256,paper_id,passage_sha256,start_byte,end_byte,quote,kind,statement,settles_by,reader_model,reader_prompt)
           values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing returning sha256""",
           (sha, paper_id, passage_sha, start, start + len(q), c['quote'], c['kind'], c['statement'], c['settles_by'], model, prompt)).fetchone()
+    if r and c['kind'] == 'open_question':       # a question a paper leaves open is something later papers can answer
+        p = db.execute('select url, topics from paper where id=%s', (paper_id,)).fetchone()
+        add_problem(db, 'q:' + sha[:16], 'paper', c['statement'][:300], c['statement'] + '\n\nQuoted: ' + c['quote'], p['topics'], p['url'] or '', False)
     return r and sha
 
 def on_extract(db, p, result, model):

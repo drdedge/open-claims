@@ -1,10 +1,11 @@
-"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] | purge"""
-import argparse, gzip, hashlib, json, pathlib, shutil, sqlite3, tempfile, time, urllib.error, urllib.request
-from app import db as database, store
-from app.match import terms, rebuild_df, match_claim, candidates
+"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge"""
+import argparse, gzip, hashlib, json, pathlib, shutil, sqlite3, tempfile
+from app import db as database, net, store
+from app.match import add_problem, rebuild_df, match_claim, candidates
 from app.fulltext import full_text
 
 SITE = 'https://lefttosolve.com'
+_gate = net.Gate()
 
 def paper_id(source, ident, doi):
     if source == 'arxiv': return 'arxiv:' + ident
@@ -14,6 +15,16 @@ def add_passage(db, text, level='abstract'):
     sha = hashlib.sha256(text.encode()).hexdigest()
     db.execute('insert into passage values(%s,%s,%s) on conflict(sha256) do update set text=excluded.text', (sha, text, level))
     return sha
+
+def add_paper(db, source, ident, doi, title, abstract, date, licence, url, topics, oa_topic=None):
+    """1 if new. The same paper from two places has one id, so it is stored and fetched once."""
+    if not title or not abstract or not ident: return 0
+    pid = paper_id(source, ident, doi)
+    if db.execute('select 1 from paper where id=%s', (pid,)).fetchone(): return 0
+    sha = add_passage(db, title + '\n\n' + abstract)
+    return db.execute("""insert into paper(id,source,doi,title,date,licence,url,topics,openalex_topic,passage_sha256)
+          values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict(id) do nothing""",
+          (pid, source, doi, title, date, licence, url, topics, oa_topic, sha)).rowcount
 
 def load_pool(db, path, limit=0, source=None):
     with tempfile.TemporaryDirectory() as tmp:
@@ -27,37 +38,13 @@ def load_pool(db, path, limit=0, source=None):
         n = 0
         with db.transaction():
             for r in src.execute(q, (source,) if source else ()):
-                if not r['title'] or not r['abstract']: continue
-                sha = add_passage(db, r['title'] + '\n\n' + r['abstract'])
                 topics = (r['arxiv_cat'] or '').replace(';', ' ').split() if 'arxiv_cat' in cols else []
-                n += db.execute("""insert into paper(id,source,doi,title,date,licence,url,topics,openalex_topic,passage_sha256)
-                      values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict(id) do nothing""",
-                      (paper_id(r['source'], r['id'], r['doi']), r['source'], r['doi'], r['title'], r['date'], r['licence'], r['url'],
-                       topics, r['oa_topic'] if 'oa_topic' in cols else None, sha)).rowcount
+                n += add_paper(db, r['source'], r['id'], r['doi'], r['title'], r['abstract'], r['date'], r['licence'], r['url'],
+                               topics, r['oa_topic'] if 'oa_topic' in cols else None)
         return n
 
 def fetch(url):
-    req = urllib.request.Request(url, headers={'User-Agent': 'open-claims/0.1'})
-    for wait in (1, 10, 30, 90, 0):
-        time.sleep(1)
-        try: return json.load(urllib.request.urlopen(req, timeout=90))
-        except urllib.error.URLError:           # HTTPError included; the last try raises
-            if not wait: raise
-            time.sleep(wait)
-
-def clean(s):
-    """List excerpts can be cut through a character, leaving half of it. Postgres refuses that."""
-    return s.encode('utf-8', 'ignore').decode().replace('\x00', '')
-
-def add_problem(db, pid, kind, title, text, fields, url, solved):
-    title, text = clean(title), clean(text)
-    with db.transaction():
-        db.execute("""insert into problem(id,kind,title,text,fields,url,solved) values(%s,%s,%s,%s,%s,%s,%s)
-              on conflict(id) do update set title=excluded.title,text=excluded.text,solved=excluded.solved,loaded_at=now()""",
-              (pid, kind, title, text, fields, url, solved))
-        db.execute('delete from problem_term where problem_id=%s', (pid,))
-        with db.cursor() as cur:
-            cur.executemany('insert into problem_term values(%s,%s)', [(pid, t) for t in terms(title + ' ' + text)])
+    return json.loads(net.get(url, _gate))
 
 def load_problems(db, maximum=0):
     """Public read API only. Biology has full statements; maths list entries carry an excerpt."""
@@ -76,6 +63,11 @@ def load_problems(db, maximum=0):
     rebuild_df(db)
     return n
 
+def rematch(db):
+    """Match every result claim again. Needed after new problems, including questions found in papers."""
+    rebuild_df(db)
+    return sum(match_claim(db, r['sha256']) for r in db.execute("select sha256 from claim where kind='result'").fetchall())
+
 def load_claims(db, path, passages):
     ok = bad = 0
     for line in open(path, encoding='utf-8'):
@@ -89,16 +81,18 @@ def load_claims(db, path, passages):
         if got: match_claim(db, got); ok += 1
     return ok, bad
 
-def enqueue_extract(db, limit=100, topic_prefixes=('math', 'q-bio', 'math-ph', 'nlin'), get=full_text):
-    """Shortlist on title and abstract, then queue the full paper. Step 1 scope is maths and biology, newest first."""
+def enqueue_extract(db, limit=100, topic_prefixes=('math', 'q-bio', 'math-ph', 'nlin'), get=None, shortlist=True):
+    """Shortlist on title and abstract, then queue the full paper, newest first. shortlist=False takes every paper."""
+    gate = net.Gate(db)
+    get = get or (lambda i, s: full_text(i, s, gate))
     rows = db.execute("""select p.id, p.source, p.title, p.passage_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
-          where exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s))
+          where (%s or exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s)))
           and not exists(select 1 from job j where j.kind='extract' and j.payload->>'paper'=p.id)
-          order by p.date desc nulls last""", (list(topic_prefixes),)).fetchall()
+          order by p.date desc nulls last""", (not topic_prefixes, list(topic_prefixes or []))).fetchall()
     n = full = 0
     for r in rows:
         if n >= limit: break
-        found = candidates(db, r['text'], k=1)
+        found = candidates(db, r['text'], k=1) if shortlist else [{'score': 0}]
         if not found: continue
         text = get(r['id'], r['source'])
         sha = add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256']
@@ -117,12 +111,14 @@ def purge(db):
               where j.payload->>'passage_sha256'=s.sha256 and lower(coalesce(p.licence,'')) ~ '(creativecommons|^cc[- 0])')""").rowcount
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'purge']); ap.add_argument('paths', nargs='*')
-    ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source'); a = ap.parse_args()
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge']); ap.add_argument('paths', nargs='*')
+    ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
+    ap.add_argument('--all', action='store_true', help='queue every paper, with no shortlist'); a = ap.parse_args()
     with database.connect() as db:
         database.migrate(db)
         if a.what == 'pool': print('papers added', load_pool(db, a.paths[0], a.limit, a.source))
         elif a.what == 'problems': print('problems loaded', load_problems(db, a.max))
         elif a.what == 'claims': print('claims added, refused', load_claims(db, *a.paths))
         elif a.what == 'purge': print('texts dropped', purge(db))
-        else: enqueue_extract(db, a.limit or 100)
+        elif a.what == 'rematch': print('judge jobs considered', rematch(db))
+        else: enqueue_extract(db, a.limit or 100, **({'shortlist': False, 'topic_prefixes': None} if a.all else {}))

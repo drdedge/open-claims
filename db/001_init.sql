@@ -40,6 +40,8 @@ create table if not exists job(
   attempts int not null default 0, lease_token text, leased_by text, expires_at timestamptz,
   result jsonb, error text, cost_usd real not null default 0, created_at timestamptz not null default now(), done_at timestamptz,
   unique(kind, key));
+create table if not exists provider_gate(provider text primary key, next_at timestamptz not null);
+create table if not exists harvest_state(key text primary key, token text, done boolean not null default false);
 create table if not exists spend(month text primary key, usd double precision not null default 0);
 create index if not exists job_next on job(kind, priority desc, id) where status in ('queued','leased');
 create table if not exists event(seq bigserial primary key, at timestamptz not null default now(), kind text not null, ref text not null, data jsonb not null default '{}');

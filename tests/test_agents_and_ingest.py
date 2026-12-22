@@ -1,0 +1,64 @@
+import asyncio, json, os, subprocess, sys, time, urllib.error
+import pytest
+from fastapi.testclient import TestClient
+from test_pipeline import db, H, fake, client_call, ABSTRACT          # noqa: F401  (db is a fixture)
+from app import harvest, net, store
+from app.api import app
+from worker.worker import run
+
+def oai(ids, token):
+    recs = ''.join(f'<record><metadata><arXiv xmlns="http://arxiv.org/OAI/arXiv/"><id>{i}</id><created>2026-12-10</created>'
+                   f'<title>Title {i}</title><abstract>Abstract &amp; {i}</abstract><categories>physics.chem-ph</categories></arXiv></metadata></record>' for i in ids)
+    return (f'<OAI-PMH xmlns="http://www.openarchives.org/OAI/2.0/"><ListRecords>{recs}<resumptionToken>{token}</resumptionToken>'
+            '</ListRecords></OAI-PMH>').encode()
+
+def test_harvest_resumes_and_never_duplicates(db):
+    asked = []
+    pages = {None: oai(['2612.1', '2612.2'], 'next'), 'next': oai(['2612.2', '2612.3'], '')}
+    def get(url):
+        asked.append(url)
+        return pages['next' if 'resumptionToken=next' in url else None]
+    assert harvest.run(db, 'arxiv', '2026-12-01', limit=1, get=get) == 2            # stops after the first page
+    assert harvest.run(db, 'arxiv', '2026-12-01', limit=10, get=get) == 1           # carries on from the stored token
+    assert 'resumptionToken=next' in asked[-1]
+    assert harvest.run(db, 'arxiv', '2026-12-01', get=get) == 0 and len(asked) == 2 # finished: no request at all
+    assert db.execute("select count(*) c from paper where id like 'arxiv:2612.%%'").fetchone()['c'] == 3
+
+def test_gate_is_shared_between_workers(db, monkeypatch):
+    monkeypatch.setitem(net.INTERVAL, 'arxiv', 0.2)
+    start = time.monotonic()
+    for gate in (net.Gate(db), net.Gate(db), net.Gate(db)): gate.wait('arxiv')
+    assert time.monotonic() - start >= 0.39
+
+def test_only_provider_hosts():
+    for url in ('http://arxiv.org/x', 'https://evil.example/x', 'file:///etc/passwd', 'https://arxiv.org.evil.example/'):
+        with pytest.raises(ValueError): net.get(url)
+
+def test_questions_become_problems_and_are_not_matched_to_their_own_paper(db):
+    c = TestClient(app)
+    def answer(kind, i):
+        return {'claims': [{'quote': 'every ell-graph is a suppressor of selection', 'kind': 'open_question', 'settles_by': 'proof',
+                            'statement': 'Is every ell-graph a suppressor of selection for the Birth-death Moran process?'}]}, 'm', 0, None
+    run(['extract'], 5, 1, answer, client_call(c))
+    q = c.get('/problems?kind=paper', headers=H).json()
+    assert len(q) == 1 and q[0]['id'].startswith('q:')
+
+def test_read_token_cannot_write(db, monkeypatch):
+    monkeypatch.setenv('READ_TOKENS', 'viewer:look')
+    c, look = TestClient(app), {'X-Agent-Token': 'look'}
+    assert c.get('/stats', headers=look).status_code == 200 and c.get('/papers', headers=look).status_code == 200
+    assert c.post('/jobs/lease', json={'kinds': ['extract']}, headers=look).status_code == 401
+    assert c.get('/stats').status_code == 401
+    assert c.get('/').status_code == 200 and 'open-claims' in c.get('/agents.txt').text
+
+def test_search_text_is_not_a_pattern(db):
+    c = TestClient(app)
+    assert c.get('/papers?q=%25', headers=H).json() == [] and len(c.get('/papers?q=Moran', headers=H).json()) == 1
+
+def test_mcp_tools_listed():
+    sys.path.insert(0, 'mcp_server')
+    from mcp import Client
+    import server
+    async def names():
+        async with Client(server.mcp) as client: return {t.name for t in (await client.list_tools()).tools}
+    assert asyncio.run(names()) == {'stats', 'search_links', 'search_claims', 'search_problems', 'lease_job', 'submit_result', 'fail_job'}

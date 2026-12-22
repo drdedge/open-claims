@@ -1,14 +1,8 @@
 """Full text of a paper from arXiv or Zenodo. Addresses are built from the record id, never taken from outside data."""
-import io, json, re, time, urllib.error, urllib.parse, urllib.request
+import io, json, re, urllib.parse
+from . import net
 
 MAX_BYTES, MAX_CHARS, MIN_CHARS = 20_000_000, 300_000, 3_000    # longer papers are cut; shorter "full text" is a failed parse
-
-def fetch(url):
-    time.sleep(3)                                                  # arXiv asks for one request every three seconds
-    r = urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'open-claims/0.1'}), timeout=90)
-    raw = r.read(MAX_BYTES + 1)
-    if len(raw) > MAX_BYTES: raise ValueError('file too large')
-    return raw
 
 def tidy(s):
     s = s.encode('utf-8', 'ignore').decode().replace('\x00', '')
@@ -29,7 +23,15 @@ def from_pdf(raw):
     from pypdf import PdfReader
     return tidy('\n\n'.join(p.extract_text() or '' for p in PdfReader(io.BytesIO(raw)).pages[:150]))
 
-def urls(paper_id, source):
+def from_jats(raw):
+    from bs4 import BeautifulSoup
+    soup = BeautifulSoup(raw, 'html.parser')
+    body = soup.find('body')
+    if not body: return ''
+    for t in body.find_all(['p', 'title', 'sec', 'caption', 'table-wrap']): t.append('\n\n')
+    return tidy(body.get_text())
+
+def urls(paper_id, source, gate=None):
     """(url, parser) pairs to try, best first."""
     if source == 'arxiv':
         a = paper_id.removeprefix('arxiv:')
@@ -37,18 +39,20 @@ def urls(paper_id, source):
         yield f'https://arxiv.org/html/{a}', from_html
         yield f'https://arxiv.org/pdf/{a}', from_pdf
     elif source == 'zenodo' and (m := re.search(r'zenodo\.(\d+)$', paper_id)):
-        rec = json.loads(fetch(f'https://zenodo.org/api/records/{m[1]}'))
+        rec = json.loads(net.get(f'https://zenodo.org/api/records/{m[1]}', gate))
         for f in rec.get('files', []):
             link = f.get('links', {}).get('self', '')     # a DOI for all versions redirects, so take the file's own address
             if f['key'].lower().endswith('.pdf') and f['size'] <= MAX_BYTES and link.startswith('https://zenodo.org/api/records/'):
                 yield urllib.parse.quote(link, safe=':/%'), from_pdf
                 return
+    elif source == 'europepmc' and (m := re.search(r'PMC\d+', paper_id)):
+        yield f'https://www.ebi.ac.uk/europepmc/webservices/rest/{m[0]}/fullTextXML', from_jats
 
-def full_text(paper_id, source):
+def full_text(paper_id, source, gate=None):
     """The text, or None if it cannot be had. A broken file must not stop the run."""
     try:
-        for url, parse in urls(paper_id, source):
-            try: text = parse(fetch(url))
+        for url, parse in urls(paper_id, source, gate):
+            try: text = parse(net.get(url, gate, tries=3))
             except Exception as e: print('no text from', url, e); continue
             if len(text) >= MIN_CHARS: return text
     except Exception as e: print('no text for', paper_id, e)

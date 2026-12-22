@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>open-claims</title>
+<style>
+:root{--bg:#f7f7f5;--card:#fff;--ink:#1c1c1a;--dim:#6b6a64;--line:#e3e2dc;--accent:#2563a8;--bar:#3b7dc4;--good:#2e7d4f;--warn:#9a6700;--bad:#b3403a}
+@media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#1f1f1d;--ink:#ecebe6;--dim:#9c9a92;--line:#33332f;--accent:#7db3ee;--bar:#5b9be0;--good:#69c08d;--warn:#d9a94a;--bad:#e8847d}}
+:root[data-theme=dark]{--bg:#161615;--card:#1f1f1d;--ink:#ecebe6;--dim:#9c9a92;--line:#33332f;--accent:#7db3ee;--bar:#5b9be0;--good:#69c08d;--warn:#d9a94a;--bad:#e8847d}
+:root[data-theme=light]{--bg:#f7f7f5;--card:#fff;--ink:#1c1c1a;--dim:#6b6a64;--line:#e3e2dc;--accent:#2563a8;--bar:#3b7dc4;--good:#2e7d4f;--warn:#9a6700;--bad:#b3403a}
+*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+main{max-width:1100px;margin:0 auto;padding:20px 16px 60px}h1{font-size:20px;margin:0 0 2px}h2{font-size:14px;margin:24px 0 8px}
+p.sub{margin:0 0 16px;color:var(--dim)}a{color:var(--accent)}
+nav{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:16px}
+nav button{background:none;border:0;border-bottom:2px solid transparent;color:var(--dim);padding:8px 12px;cursor:pointer;font:inherit}
+nav button[aria-selected=true]{color:var(--ink);border-color:var(--accent)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px}
+.tile,.card{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:12px}
+.tile b{display:block;font-size:24px;font-variant-numeric:tabular-nums}.tile span{color:var(--dim)}
+.bars div{display:grid;grid-template-columns:170px 1fr 60px;gap:8px;align-items:center;margin:3px 0}
+.bars i{display:block;height:12px;background:var(--bar);border-radius:0 3px 3px 0;min-width:1px}.bars em{font-style:normal;text-align:right;font-variant-numeric:tabular-nums}
+.card{margin-bottom:10px}.meta{color:var(--dim);font-size:12px}blockquote{margin:6px 0;padding-left:10px;border-left:3px solid var(--line);color:var(--dim)}
+.tag{display:inline-block;border:1px solid currentColor;border-radius:10px;padding:0 8px;font-size:12px;margin-right:6px}
+.accepted{color:var(--good)}.abstract_only,.pending{color:var(--warn)}.rejected{color:var(--bad)}.not_a_result{color:var(--dim)}
+input,select{font:inherit;background:var(--card);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+.tools{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--dim);font-weight:500}
+.scroll{overflow-x:auto}
+</style>
+</head>
+<body>
+<main>
+<h1>open-claims</h1>
+<p class="sub" id="sub">Claims from research papers, linked to open problems. A link is a lead to check, not a verdict.</p>
+<div class="tools" id="login" hidden><input id="token" type="password" placeholder="Access token" autocomplete="off"><button id="go">Show</button></div>
+<nav id="nav"></nav>
+<div id="view"></div>
+</main>
+<script>
+"use strict";
+const SNAP = window.SNAPSHOT || null;       // a saved copy of the data, for viewing without a server
+const $ = id => document.getElementById(id);
+const el = (tag, attrs = {}, ...kids) => { const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) k === 'class' ? e.className = v : e.setAttribute(k, v);
+  for (const k of kids) if (k !== null && k !== undefined) e.append(k); return e; };
+const link = (url, text) => /^https?:\/\//.test(url || '') ? el('a', {href: url, target: '_blank', rel: 'noopener noreferrer'}, text) : el('span', {}, text);
+let token = ''; try { token = sessionStorage.getItem('oc') || ''; } catch (e) {}
+
+async function get(name, params = {}) {
+  if (SNAP) return SNAP[name];
+  const r = await fetch('/' + name + '?' + new URLSearchParams(params), {headers: {'X-Agent-Token': token}});
+  if (r.status === 401) { $('login').hidden = false; throw new Error('Enter an access token.'); }
+  if (!r.ok) throw new Error('The server answered ' + r.status);
+  return r.json();
+}
+const bars = items => { const max = Math.max(1, ...items.map(i => i[1]));
+  return el('div', {class: 'card bars'}, ...(items.length ? items.map(([k, v]) => { const i = el('i'); i.style.width = (100 * v / max) + '%';
+    return el('div', {}, el('span', {}, k), el('span', {}, i), el('em', {}, v.toLocaleString())); }) : [el('span', {class: 'meta'}, 'Nothing yet.')])); };
+const pairs = (rows, key) => rows.map(r => [String(r[key]), r.count]);
+
+async function overview(v) {
+  const s = await get('stats');
+  const tiles = [['Papers', s.paper], ['Claims', s.claim], ['Problems', s.problem], ['Links', s.link], ['Quotes refused', s.quotes_refused]];
+  v.append(el('div', {class: 'tiles'}, ...tiles.map(([k, n]) => el('div', {class: 'tile'}, el('b', {}, (n || 0).toLocaleString()), el('span', {}, k)))));
+  const sec = (title, items) => v.append(el('h2', {}, title), bars(items));
+  sec('Progress: jobs by stage and state', s.jobs.map(j => [j.kind + ' · ' + j.status, j.count]));
+  sec('Links by status', pairs(s.links_by_status, 'status'));
+  sec('Papers read, full text or abstract only', pairs(s.read_by_level, 'level'));
+  sec('Claims by kind', pairs(s.claims_by_kind, 'kind'));
+  sec('Second reader', pairs(s.second_reader, 'verdict'));
+  sec('Papers held, by source', pairs(s.papers_by_source, 'source'));
+}
+
+function searchable(v, placeholder, choices, draw) {
+  const q = el('input', {type: 'search', placeholder}), sel = choices ? el('select', {}, ...choices.map(c => el('option', {value: c}, c))) : null, out = el('div');
+  v.append(el('div', {class: 'tools'}, q, sel), out);
+  let turn = 0, timer;
+  const run = async () => { const mine = ++turn; try { const nodes = await draw(q.value.trim().toLowerCase(), sel ? sel.value : '');
+      if (mine === turn) out.replaceChildren(...(nodes.length ? nodes : [el('p', {class: 'meta'}, 'Nothing here.')])); }
+    catch (e) { out.replaceChildren(el('p', {}, e.message)); } };
+  q.addEventListener('input', () => { clearTimeout(timer); timer = setTimeout(run, 250); });
+  if (sel) sel.addEventListener('change', run);
+  return run();
+}
+const has = (q, ...texts) => !q || texts.some(t => (t || '').toLowerCase().includes(q));
+const more = (rows, n) => rows.length >= n ? [el('p', {class: 'meta'}, 'Showing the first ' + rows.length + '. Search to narrow.')] : [];
+
+const links = v => searchable(v, 'Search links', ['all', 'accepted', 'abstract_only', 'pending', 'rejected', 'not_a_result'], async (q, status) => {
+  const rows = (await get('links', {status, limit: 500})).filter(l => (status === 'all' || l.status === status) && has(q, l.statement, l.problem_title, l.paper_title));
+  return [...rows.map(l => el('div', {class: 'card'},
+    el('div', {}, el('span', {class: 'tag ' + l.status}, l.status), el('span', {class: 'tag'}, l.relation), el('span', {class: 'meta'}, 'read: ' + l.read)),
+    el('p', {}, l.statement), el('blockquote', {}, l.quote),
+    el('div', {}, 'Paper: ', link(l.paper_url, l.paper_title)),
+    el('div', {}, 'Problem (' + l.problem_kind + '): ', link(l.problem_url, l.problem_title)),
+    el('div', {class: 'meta'}, 'Judge: ' + l.reason), l.check_reason ? el('div', {class: 'meta'}, 'Checker: ' + l.check_reason) : null)), ...more(rows, 500)];
+});
+const claims = v => searchable(v, 'Search claims', ['any kind', 'result', 'open_question'], async (q, kind) => {
+  const k = kind === 'any kind' ? '' : kind;
+  const rows = (await get('claims', {q, kind: k, limit: 100})).filter(c => (!k || c.kind === k) && has(q, c.statement));
+  return [...rows.map(c => el('div', {class: 'card'},
+    el('div', {}, el('span', {class: 'tag'}, c.kind), el('span', {class: 'meta'}, 'would be settled by ' + c.settles_by + ' · read: ' + c.read + (c.second_reader ? ' · second reader: ' + c.second_reader : ''))),
+    el('p', {}, c.statement), el('blockquote', {}, c.quote), el('div', {}, link(c.paper_url, c.paper_title)))), ...more(rows, 100)];
+});
+const table = (heads, rows) => el('div', {class: 'card scroll'}, el('table', {}, el('tr', {}, ...heads.map(h => el('th', {}, h))), ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {}, c))))));
+const papers = v => searchable(v, 'Search paper titles', ['queued for reading', 'all held'], async (q, which) => {
+  const rows = (await get('papers', {q, read: which !== 'all held', limit: 200})).filter(p => has(q, p.title));
+  return rows.length ? [table(['Paper', 'Date', 'Source', 'Read', 'Job', 'Claims'], rows.map(p => [link(p.url, p.title), p.date || '', p.source, p.read || '', p.extract_job || '', p.claims])), ...more(rows, 200)] : [];
+});
+const problems = v => searchable(v, 'Search problems', ['with links', 'all', 'paper', 'biology', 'open', 'unformalized'], async (q, which) => {
+  const kind = ['with links', 'all'].includes(which) ? '' : which;
+  const rows = (await get('problems', {q, kind, linked: which === 'with links', limit: 200})).filter(p => (!kind || p.kind === kind) && (which !== 'with links' || p.links) && has(q, p.title));
+  return rows.length ? [table(['Problem', 'Kind', 'Links'], rows.map(p => [link(p.url, p.title), p.kind, p.links])), ...more(rows, 200)] : [];
+});
+
+const TABS = {Overview: overview, Links: links, Claims: claims, Papers: papers, Problems: problems};
+async function show(name) {
+  for (const b of $('nav').children) b.setAttribute('aria-selected', b.textContent === name);
+  const v = el('div'); $('view').replaceChildren(v);
+  try { await TABS[name](v); } catch (e) { v.append(el('p', {}, e.message)); }
+}
+for (const name of Object.keys(TABS)) { const b = el('button', {}, name); b.addEventListener('click', () => show(name)); $('nav').append(b); }
+$('go').addEventListener('click', () => { token = $('token').value.trim(); try { sessionStorage.setItem('oc', token); } catch (e) {} $('login').hidden = true; show('Overview'); });
+if (SNAP) $('sub').textContent += ' Saved copy from ' + SNAP.taken + '; long lists are cut.';
+show('Overview');
+</script>
+</body>
+</html>
