@@ -49,6 +49,8 @@ done
 g storage buckets describe "gs://$BUCKET" >/dev/null 2>&1 ||
   g storage buckets create "gs://$BUCKET" --location=$REGION --uniform-bucket-level-access --public-access-prevention
 
+g storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAccount:$SA" --role=roles/storage.objectViewer >/dev/null
+
 g artifacts repositories describe claims --location=$REGION >/dev/null 2>&1 ||
   g artifacts repositories create claims --repository-format=docker --location=$REGION
 # New projects build as the default compute account, which starts without the right to build.
