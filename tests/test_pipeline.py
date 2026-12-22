@@ -98,6 +98,15 @@ def test_leases(db):
     store.complete(db, new['id'], new['lease_token'], {'claims': []}, 'm')
     with pytest.raises(store.Refused): store.complete(db, new['id'], new['lease_token'], {'claims': []}, 'm')   # only once
 
+def test_quote_across_a_line_break(db):
+    p = db.execute('select id from paper').fetchone()['id']
+    text = 'The yield\nreached   ninety percent.'
+    sha = load.add_passage(db, text)
+    c = {'quote': 'The yield reached ninety percent.', 'statement': 's', 'kind': 'result', 'settles_by': 'experiment'}
+    got = store.add_claim(db, p, sha, text, c, 'm', 'x')
+    r = db.execute('select * from claim where sha256=%s', (got,)).fetchone()
+    assert r['quote'] == text and text.encode()[r['start_byte']:r['end_byte']].decode() == r['quote']
+
 def test_monthly_spend_stop(db, monkeypatch):
     monkeypatch.setenv('MAX_MODEL_USD', '1')
     c = TestClient(app)

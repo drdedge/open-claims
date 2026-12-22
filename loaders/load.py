@@ -41,6 +41,13 @@ def load_pool(db, path, limit=0, source=None):
                 topics = (r['arxiv_cat'] or '').replace(';', ' ').split() if 'arxiv_cat' in cols else []
                 n += add_paper(db, r['source'], r['id'], r['doi'], r['title'], r['abstract'], r['date'], r['licence'], r['url'],
                                topics, r['oa_topic'] if 'oa_topic' in cols else None)
+            if src.execute("select 1 from sqlite_master where name='fulltext'").fetchone():
+                from app.fulltext import tidy
+                for r in src.execute('select i.source, i.id, i.doi, i.title, f.text from fulltext f join item i using(source,id)'):
+                    text = tidy(r['text'] or '')
+                    if len(text) < 3000: continue
+                    sha = add_passage(db, r['title'] + '\n\n' + text, 'full')
+                    db.execute('update paper set fulltext_sha256=%s where id=%s', (sha, paper_id(r['source'], r['id'], r['doi'])))
         return n
 
 def fetch(url):
@@ -85,7 +92,7 @@ def enqueue_extract(db, limit=100, topic_prefixes=('math', 'q-bio', 'math-ph', '
     """Shortlist on title and abstract, then queue the full paper, newest first. shortlist=False takes every paper."""
     gate = net.Gate(db)
     get = get or (lambda i, s: full_text(i, s, gate))
-    rows = db.execute("""select p.id, p.source, p.title, p.passage_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
+    rows = db.execute("""select p.id, p.source, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
           where (%s or exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s)))
           and not exists(select 1 from job j where j.kind='extract' and j.payload->>'paper'=p.id)
           order by p.date desc nulls last""", (not topic_prefixes, list(topic_prefixes or []))).fetchall()
@@ -94,10 +101,11 @@ def enqueue_extract(db, limit=100, topic_prefixes=('math', 'q-bio', 'math-ph', '
         if n >= limit: break
         found = candidates(db, r['text'], k=1) if shortlist else [{'score': 0}]
         if not found: continue
-        text = get(r['id'], r['source'])
-        sha = add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256']
+        held = r['fulltext_sha256']
+        text = None if held else get(r['id'], r['source'])
+        sha = held or (add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256'])
         if store.enqueue(db, 'extract', sha + ':extract-v2', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score']):
-            n += 1; full += bool(text)
+            n += 1; full += bool(held or text)
     print(f'{n} papers queued, {full} with full text')
     return n
 

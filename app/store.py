@@ -1,5 +1,5 @@
 """Job queue and the rules for accepting results. Every write goes through here."""
-import hashlib, json, os, secrets
+import hashlib, json, os, re, secrets
 from psycopg.types.json import Jsonb
 from .match import add_problem
 
@@ -66,7 +66,11 @@ def need(cond, msg):
 def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
     """Store a claim only if its quote is literally in the passage. Offsets are computed here, in UTF-8 bytes."""
     need(c.get('quote') and c.get('statement'), 'empty quote or statement')
-    raw, q = text.encode(), c['quote'].encode()
+    quote = c['quote']
+    if quote not in text:          # PDF text breaks lines anywhere: let any run of spaces or newlines stand for another
+        m = re.search(r'\s+'.join(map(re.escape, quote.split())), text) if quote.split() else None
+        if m: quote = m.group(0)
+    raw, q = text.encode(), quote.encode()
     start = raw.find(q)
     if start < 0: event(db, 'quote_rejected', paper_id, quote=c['quote'][:200], model=model); return None
     need(c.get('kind') in ('result', 'open_question'), 'bad kind')
@@ -75,10 +79,10 @@ def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
     sha = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
     r = db.execute("""insert into claim(sha256,paper_id,passage_sha256,start_byte,end_byte,quote,kind,statement,settles_by,reader_model,reader_prompt)
           values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing returning sha256""",
-          (sha, paper_id, passage_sha, start, start + len(q), c['quote'], c['kind'], c['statement'], c['settles_by'], model, prompt)).fetchone()
+          (sha, paper_id, passage_sha, start, start + len(q), quote, c['kind'], c['statement'], c['settles_by'], model, prompt)).fetchone()
     if r and c['kind'] == 'open_question':       # a question a paper leaves open is something later papers can answer
         p = db.execute('select url, topics from paper where id=%s', (paper_id,)).fetchone()
-        add_problem(db, 'q:' + sha[:16], 'paper', c['statement'][:300], c['statement'] + '\n\nQuoted: ' + c['quote'], p['topics'], p['url'] or '', False)
+        add_problem(db, 'q:' + sha[:16], 'paper', c['statement'][:300], c['statement'] + '\n\nQuoted: ' + quote, p['topics'], p['url'] or '', False)
     return r and sha
 
 def on_extract(db, p, result, model):

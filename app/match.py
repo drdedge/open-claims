@@ -29,21 +29,22 @@ def rebuild_df(db):
     db.execute('truncate term_df')
     db.execute('insert into term_df select term, count(*) from problem_term group by term')
 
-def candidates(db, text, k=3, min_score=12.0, min_shared=3, not_from=''):
+def candidates(db, text, k=3, min_score=12.0, min_shared=3, not_from='', kinds=None):
     n = db.execute('select count(*) c from problem where not solved').fetchone()['c']
     if not n: return []
     return db.execute("""select t.problem_id, sum(ln(%s::float/d.df))::float as score, count(*) as shared
         from problem_term t join term_df d using(term) join problem p on p.id=t.problem_id
-        where t.term=any(%s) and not p.solved
+        where t.term=any(%s) and not p.solved and (%s::text[] is null or p.kind=any(%s))
           and p.id not in (select 'q:'||left(c.sha256,16) from claim c where c.paper_id=%s) and d.df <= greatest(%s/20, 20)
         group by t.problem_id having count(*)>=%s and sum(ln(%s::float/d.df))>=%s
         order by score desc, t.problem_id limit %s""",
-        (max(n, 2), list(terms(text)), not_from, n, min_shared, max(n, 2), min(min_score, 2.5 * math.log(max(n, 2))), k)).fetchall()
+        (max(n, 2), list(terms(text)), kinds, kinds, not_from, n, min_shared, max(n, 2), min(min_score, 2.5 * math.log(max(n, 2))), k)).fetchall()
 
 def match_claim(db, sha, k=2):
-    c = db.execute('select c.statement, c.kind, c.paper_id, p.title from claim c join paper p on p.id=c.paper_id where c.sha256=%s', (sha,)).fetchone()
+    c = db.execute('select c.statement, c.kind, c.paper_id, p.title, p.topics from claim c join paper p on p.id=c.paper_id where c.sha256=%s', (sha,)).fetchone()
     if c['kind'] != 'result': return 0
-    found = candidates(db, c['title'] + ' ' + c['statement'], k, not_from=c['paper_id'])
+    mathsy = not c['topics'] or any(t.split('.')[0] in ('math', 'cs', 'math-ph') for t in c['topics'])
+    found = candidates(db, c['title'] + ' ' + c['statement'], k, not_from=c['paper_id'], kinds=None if mathsy else ['paper', 'biology'])
     from .store import enqueue
     for f in found:
         enqueue(db, 'judge', f'{sha}:{f["problem_id"]}', {'claim_sha256': sha, 'problem_id': f['problem_id'], 'score': f['score']}, f['score'])

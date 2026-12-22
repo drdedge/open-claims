@@ -4,7 +4,9 @@ create table if not exists paper(
   topics text[] not null default '{}',       -- arXiv category codes, primary first
   openalex_topic text,
   passage_sha256 text not null,
+  fulltext_sha256 text,                      -- set when a loader already holds the full paper
   loaded_at timestamptz not null default now());
+alter table paper add column if not exists fulltext_sha256 text;
 create table if not exists passage(           -- title+abstract, or the full paper (private; see load.py purge)
   sha256 text primary key, text text not null, level text not null default 'abstract' check (level in ('abstract','full')));
 create table if not exists claim(
