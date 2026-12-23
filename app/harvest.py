@@ -26,7 +26,8 @@ def arxiv(state, since, setspec):
         m = r.find('.//a:arXiv', NS)
         if m is None: continue
         f = lambda k: m.findtext('a:' + k, '', NS)
-        if f('created') < since: continue                  # an old paper that was only revised
+        # an old paper that was only revised: 'created' can carry the new date, so the id's year and month decide too
+        if f('created') < since or '/' in f('id') or f('id')[:4] < since[2:4] + since[5:7]: continue
         rows.append(dict(source='arxiv', ident=f('id'), doi=f('doi') or None, title=f('title'), abstract=f('abstract'), date=f('created'),
                          licence=f('license') or None, url='https://arxiv.org/abs/' + f('id'), topics=f('categories').split()))
     return rows, token

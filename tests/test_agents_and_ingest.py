@@ -24,6 +24,9 @@ def test_harvest_resumes_and_never_duplicates(db):
     assert harvest.run(db, 'arxiv', '2026-12-01', get=get) == 0 and len(asked) == 2 # finished: no request at all
     assert db.execute("select count(*) c from paper where id like 'arxiv:2612.%%'").fetchone()['c'] == 3
 
+def test_revised_old_arxiv_papers_are_not_new(db):
+    assert harvest.run(db, 'arxiv', '2026-12-01', get=lambda url: oai(['2612.1', '0803.0058', 'math/0601001'], '')) == 1
+
 def test_gate_is_shared_between_workers(db, monkeypatch):
     monkeypatch.setitem(net.INTERVAL, 'arxiv', 0.2)
     start = time.monotonic()
