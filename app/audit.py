@@ -23,7 +23,9 @@ NOTICES = ('retraction', 'erratum', 'expression of concern', 'correction')
 def family(model):
     """Which company's model. A finding is only disproved or upheld by somebody else's."""
     m = model.lower()
-    return next((f for f, names in (('anthropic', ('claude',)), ('google', ('gemini', 'gemma')), ('openai', ('gpt', 'o3', 'o4', 'codex')))
+    return next((f for f, names in (('anthropic', ('claude',)), ('google', ('gemini', 'gemma')), ('openai', ('gpt', 'o3', 'o4', 'codex')), ('deepseek', ('deepseek',)), ('qwen', ('qwen',)),
+                                    ('moonshot', ('kimi', 'moonshot')), ('zhipu', ('glm',)), ('meta', ('llama',)),
+                                    ('mistral', ('mistral', 'mixtral', 'magistral')), ('xai', ('grok',)))
                  if any(n in m for n in names)), m)
 
 def notices(doi, gate=None):

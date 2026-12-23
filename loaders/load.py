@@ -103,7 +103,30 @@ def load_claims(db, path, passages):
         if got: match_claim(db, got); ok += 1
     return ok, bad
 
-def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None, files=None, linked=None):
+def unmarked(text):
+    """A retracted paper's own title says so. The reader is not told: whether it finds the trouble is the test."""
+    return re.sub(r'^\W*(retracted( article)?|retraction)\s*[:\]\-]\s*', '', text, flags=re.I)
+
+def depth(db):
+    """One line per finished audit or extraction: how long it was held, how long the paper is, and how far into the
+    paper (0 to 1) each quoted finding or claim begins. Then what the models said about papers with a published notice."""
+    for r in db.execute("""select j.id, j.kind, j.payload->>'paper' paper, octet_length(s.text) bytes,
+              round(extract(epoch from j.done_at-(select max(at) from event e where e.kind='leased' and e.ref=j.id::text))) secs,
+              (select data->>'model' from event e where e.kind=j.kind||'_done' and e.ref=j.id::text limit 1) model
+            from job j join passage s on s.sha256=j.payload->>'passage_sha256'
+            where j.kind in ('audit','extract') and j.status='done' and j.leased_by like 'contrib:%' order by j.id""").fetchall():
+        sql = ('select start_byte from finding where paper_id=%s and detector=%s and start_byte is not null' if r['kind'] == 'audit' else
+               'select start_byte from claim where paper_id=%s and reader_model=%s')
+        at = sorted(round(x['start_byte'] / max(1, r['bytes']), 2) for x in db.execute(sql, (r['paper'], r['model'])).fetchall())
+        print('depth', r['id'], r['kind'], r['model'], f"{r['secs']}s", f"{r['bytes']}b", at, flush=True)
+    for r in db.execute("""select p.id, left(n.explanation, 60) notice, f.detector, f.category, f.status, left(f.explanation, 140) said
+            from finding n join paper p on p.id=n.paper_id
+            left join finding f on f.paper_id=p.id and f.detector<>'europepmc'
+            where n.category='notice' and exists(select 1 from audit_run a where a.paper_id=p.id and a.check_name='model_reading')
+            order by p.id""").fetchall():
+        print('notice', r['id'], '|', r['notice'], '|', r['detector'], r['category'], r['status'], '|', r['said'], flush=True)
+
+def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None, files=None, linked=None, source=None):
     """Queue papers for full reading: audit first, facts after. Topic, licence and the budget (limit) choose them,
     newest first. Resemblance to a listed problem only raises a paper's priority; it never keeps one out."""
     gate = net.Gate(db)
@@ -113,10 +136,10 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
     linked = linked or (lambda text, keep: datasets.fetch(text, gate, keep))
     rows = db.execute("""select p.id, p.doi, p.licence, p.source, p.url, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
           where (%s or exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s)))
-          and (not %s or lower(coalesce(p.licence,'')) ~ %s)
+          and (not %s or lower(coalesce(p.licence,'')) ~ %s) and (%s::text is null or p.source=%s)
           and not exists(select 1 from job j where j.kind in ('audit','extract') and j.payload->>'paper'=p.id)
           order by p.date desc nulls last limit %s""",
-          (not topic_prefixes, list(topic_prefixes or []), open_only, store.OPEN_LICENCE, limit)).fetchall()
+          (not topic_prefixes, list(topic_prefixes or []), open_only, store.OPEN_LICENCE, source, source, limit)).fetchall()
     full = 0
     for r in rows:
         found = candidates(db, r['text'], k=1)
@@ -124,7 +147,7 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
         held = r['fulltext_sha256']
         # a Europe PMC paper is known by its DOI, and its full text by the PMC number in its address
         text = None if held else get(r['url'] if r['source'] == 'europepmc' else r['id'], r['source'])
-        sha = held or (add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256'])
+        sha = held or (add_passage(db, unmarked(r['title']) + '\n\n' + unmarked(text), 'full') if text else r['passage_sha256'])
         store.enqueue(db, 'audit', sha + ':audit-v2', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score'] if found else 0)
         full += bool(held or text)
         store.set_state(db, r['id'], 'files_fetched')
@@ -173,7 +196,7 @@ def purge(db):
               where j.payload->>'passage_sha256'=s.sha256 and lower(coalesce(p.licence,'')) ~ '(creativecommons|^cc[- 0])')""").rowcount
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add', 'totals']); ap.add_argument('paths', nargs='*')
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add', 'totals', 'depth']); ap.add_argument('paths', nargs='*')
     ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
     ap.add_argument('--topics', help='arXiv groups, comma separated'); ap.add_argument('--open-only', action='store_true', help='openly licensed papers only'); a = ap.parse_args()
     with database.connect() as db:
@@ -188,4 +211,5 @@ if __name__ == '__main__':
         elif a.what == 'import':
             for path in a.paths: print(path, transfer.import_(db, path))
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
-        else: enqueue_reading(db, a.limit or 100, a.topics.split(',') if a.topics else None, open_only=a.open_only)
+        elif a.what == 'depth': depth(db)
+        else: enqueue_reading(db, a.limit or 100, a.topics.split(',') if a.topics else None, open_only=a.open_only, source=a.source)

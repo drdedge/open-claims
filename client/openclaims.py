@@ -16,7 +16,7 @@ def api(path, body=None, **query):
     if os.environ.get('ID_TOKEN'): head['Authorization'] = 'Bearer ' + os.environ['ID_TOKEN']
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(), headers=head)
     try: return json.load(urllib.request.urlopen(req, timeout=120))
-    except urllib.error.HTTPError as e: raise RuntimeError(f'{e.code}: {e.read().decode()[:400]}') from None
+    except urllib.error.HTTPError as e: raise RuntimeError(f'{e.code}: {e.read().decode()[:4000]}') from None
 
 def fence(text):
     """Outside text must not be able to close the tag around it."""
