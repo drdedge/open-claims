@@ -105,3 +105,13 @@ def test_the_launcher_says_which_version_it_is_and_when_it_is_behind(monkeypatch
     assert 'BEHIND' in git_says(rev_parse=old, ls_remote=new + '\trefs/heads/main')
     assert 'BEHIND' not in git_says(rev_parse=old, ls_remote=new + '\trefs/heads/main', merge_base='')    # ahead of it
     assert 'Could not ask' in git_says(rev_parse=old)
+
+def test_a_raw_line_break_inside_a_string_does_not_cost_a_second_call(tmp_path, monkeypatch, capsys):
+    raw = """import sys
+open(sys.argv[1], 'w').write('{"note": "one\\nline\\ttab\\x00"}')
+"""
+    a, _ = stand_in(tmp_path, monkeypatch, jobs=1, script=raw, workers=1)
+    sent = []
+    monkeypatch.setattr(openclaims, 'submit', lambda job, result, model: sent.append(result))
+    done, _ = run_agents.run(a)
+    assert done == {'audit': 1} and sent == [{'note': 'one\nline\ttab'}] and 'again, once' not in capsys.readouterr().out

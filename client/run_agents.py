@@ -74,7 +74,8 @@ def answer(job, a, heartbeat_every=300):
     for last_try in (False, True):
         said = ask(job, a, text, heartbeat_every)
         try:
-            result = json.loads(said[said.index('{'):said.rindex('}') + 1])
+            # agents sometimes leave a raw tab or line break inside a string: accept it (a NUL can't be stored)
+            result = json.loads(said[said.index('{'):said.rindex('}') + 1].replace('\0', ''), strict=False)
             wrong = problem(result, job['schema'])
         except ValueError as e:
             if last_try: raise
