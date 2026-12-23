@@ -157,11 +157,11 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
         print(f'{n} of {len(rows)}: {r["id"]}', flush=True)
         found = candidates(db, r['text'], k=1)
         store.set_state(db, r['id'], 'chosen')
-        held = r['fulltext_sha256']
+        held = r['fulltext_sha256']   # r['text'] is the title and abstract: the body alone would lose the abstract
         xml.clear()
         # a Europe PMC paper is known by its DOI, and its full text by the PMC number in its address
         text = None if held else get(r['url'] if r['source'] == 'europepmc' else r['id'], r['source'])
-        sha = held or (add_passage(db, unmarked(r['title']) + '\n\n' + unmarked(text), 'full') if text else r['passage_sha256'])
+        sha = held or (add_passage(db, unmarked(r['text']) + '\n\n' + unmarked(text), 'full') if text else r['passage_sha256'])
         store.enqueue(db, 'audit', sha + ':audit-v3', {'paper': r['id'], 'passage_sha256': sha}, priority + (found[0]['score'] if found else 0))
         full += bool(held or text)
         store.set_state(db, r['id'], 'files_fetched')

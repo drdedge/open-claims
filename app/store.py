@@ -252,8 +252,12 @@ def inputs(db, job):
     if k in ('audit', 'extract'):
         return {'passage': one('select text from passage where sha256=%s', p['passage_sha256'])['text'], **(linked() if k == 'audit' else {})}
     if k == 'disprove':
-        f = one('select f.quote, f.explanation, s.text from finding f join passage s on s.sha256=f.passage_sha256 where f.id=%s', p['finding_id'])
-        return {'passage': f['text'], 'quote': f['quote'], 'finding': f['explanation'], **linked()}
+        f = one('select f.quote, f.explanation, f.script, f.script_outcome, f.script_output, s.text from finding f join passage s on s.sha256=f.passage_sha256 where f.id=%s', p['finding_id'])
+        finding = f['explanation']
+        if f['script_outcome']:     # the checker sees what was run, so that a script which only prints its claim is noticed
+            finding += (f"\n\nThe reader's script, run with no network ({f['script_outcome']}):\n{f['script']}\n"
+                        f"It printed:\n{f['script_output']}\nCheck that the numbers in it are the paper's and that it computes them rather than assert the answer.")
+        return {'passage': f['text'], 'quote': f['quote'], 'finding': finding, **linked()}
     if k == 'confirm':
         r = one('select c.statement, s.text from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=%s', p['claim_sha256'])
         return {'passage': r['text'], 'claim': r['statement']}

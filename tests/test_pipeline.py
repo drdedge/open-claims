@@ -257,3 +257,21 @@ def test_a_numerical_finding_without_a_script_is_refused(db):
     assert store.on_audit(db, j, {'findings': [x]}, 'm')['rejected'] == 1
     assert store.on_audit(db, j, {'findings': [dict(x, script='print(1)')]}, 'm')['findings'] == 1
     assert db.execute("select script from finding where detector='m'").fetchone()['script'] == 'print(1)'
+
+def test_scripts_run_where_they_can_reach_nothing(db):
+    from app import sandbox, scripts
+    if not sandbox.available(): pytest.skip('set SANDBOX_PYTHON to a WebAssembly Python to run this')
+    assert sandbox.run('print(137/178008*1000)') == ('ran', '0.7696283313109522')
+    for reach in ("import socket; socket.create_connection(('example.com', 80))", "open('/etc/passwd').read()",
+                  "import os; os.system('id')", "open('/lib/new', 'w')"):
+        assert sandbox.run(reach)[0] == 'error', reach
+    assert sandbox.run('while True: pass', seconds=2)[0] == 'too long'
+    db.execute("delete from job; delete from finding")
+    load.enqueue_reading(db, check=lambda doi: None, files=lambda u, k: ('not run', []), linked=lambda t, k: [], get=lambda i, s: ABSTRACT + ' ' + ABSTRACT)
+    j = db.execute("select payload from job where kind='audit' limit 1").fetchone()['payload']
+    x = {'quote': 'every ell-graph is a suppressor of selection', 'category': 'numbers_disagree', 'severity': 'high', 'explanation': 'n', 'script': 'print(6*7)'}
+    store.on_audit(db, j, {'findings': [x]}, 'm')
+    assert scripts.run_pending(db) == {'ran': 1}
+    f = db.execute("select id, script_output from finding where detector='m'").fetchone()
+    assert f['script_output'] == '42'
+    assert 'It printed:\n42' in store.inputs(db, {'kind': 'disprove', 'payload': {'finding_id': f['id'], 'paper': 'x'}})['finding']
