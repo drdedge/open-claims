@@ -97,11 +97,11 @@ def test_export_holds_no_text_and_loads_elsewhere(db, tmp_path):
 
 def test_same_model_cannot_confirm_and_shapes_are_checked(db):
     c = TestClient(app)
-    j = c.post('/jobs/lease', json={'kinds': ['extract']}, headers=H).json()[0]
     for bad in ({'claims': ['x']}, {'claims': [{'quote': 5, 'kind': 'result', 'settles_by': 'proof', 'statement': 's'}]}, {'claims': [], 'extra': 1}):
+        j = c.post('/jobs/lease', json={'kinds': ['extract']}, headers=H).json()[0]
         r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm', 'result': bad}, headers=H)
         assert r.status_code == 422, bad
-    c.post(f'/jobs/{j["id"]}/fail', json={'lease_token': j['lease_token'], 'error': 'x'}, headers=H)
+        db.execute('update job set attempts=0')
     run(['extract', 'judge'], 10, 1, fake({'extract': 'm-small', 'judge': 'm-mid'}), client_call(c))
     j = c.post('/jobs/lease', json={'kinds': ['confirm']}, headers=H).json()[0]
     r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm-small', 'result': {'verdict': 'stated'}}, headers=H)
@@ -124,7 +124,7 @@ def test_leases(db):
     new = store.lease(db, 'late', ['extract'])[0]
     with pytest.raises(store.Refused): store.complete(db, job['id'], job['lease_token'], {'claims': []}, 'm')
     store.complete(db, new['id'], new['lease_token'], {'claims': []}, 'm')
-    with pytest.raises(store.Refused): store.complete(db, new['id'], new['lease_token'], {'claims': []}, 'm')   # only once
+    assert store.complete(db, new['id'], new['lease_token'], {'claims': []}, 'm') == {'already_saved': True}   # saved only once
 
 def test_quote_across_a_line_break(db):
     p = db.execute('select id from paper').fetchone()['id']
@@ -150,7 +150,7 @@ def test_auth_and_bad_result(db):
     j = c.post('/jobs/lease', json={'kinds': ['extract']}, headers=H).json()[0]
     r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm', 'result': {'claims': 'no'}}, headers=H)
     assert r.status_code == 422
-    assert db.execute('select status from job where id=%s', (j['id'],)).fetchone()['status'] == 'leased'
+    assert db.execute('select status from job where id=%s', (j['id'],)).fetchone()['status'] == 'queued'
 
 def test_audit_comes_first_and_its_findings_reach_claims(db):
     c = TestClient(app)
@@ -162,7 +162,8 @@ def test_audit_comes_first_and_its_findings_reach_claims(db):
     run(['audit'], 1, 1, lambda k, i: (found, 'm-audit', 0, None), client_call(c))
     run(['extract'], 1, 1, fake({'extract': 'm-small'}), client_call(c))
     assert db.execute("select count(*) n from job where kind='disprove'").fetchone()['n'] == 2    # the model's and the scanner's
-    j = c.post('/jobs/lease', json={'kinds': ['disprove']}, headers=H).json()[0]
+    assert c.post('/jobs/lease', json={'kinds': ['disprove']}, headers=H).json() == []
+    j = c.post('/jobs/lease', json={'kinds': ['disprove'], 'model': 'gemini-helium'}, headers=H).json()[0]
     assert j['inputs']['finding'] == 'too wide' or 'automatic check' in j['inputs']['finding']
     db.execute("update finding set detector='claude-x' where detector='m-audit'")
     mine = db.execute("select key::bigint id from job where kind='disprove' and payload->>'finding_id'=(select id::text from finding where detector='claude-x')").fetchone()
@@ -193,3 +194,40 @@ def test_pipeline_view_counts_states_by_source(db):
     d = c.get('/pipeline', headers=H).json()
     s = next(x for x in d['sources'] if x['source'] == 'arxiv')
     assert s['source_total'] == 2800000 and s['records'] == sum(s['states'].values()) and d['flow']
+
+def test_nobody_is_offered_their_own_companys_finding_and_activity_shows_who_did_what(db, monkeypatch):
+    c = TestClient(app)
+    db.execute('delete from job; delete from finding')
+    load.enqueue_reading(db, check=lambda doi: None, files=lambda u, k: ('not run', []), linked=lambda t, k: [], get=lambda i, s: ABSTRACT + ' ' + ABSTRACT)
+    found = {'findings': [{'quote': 'every ell-graph is a suppressor of selection', 'category': 'overclaim', 'severity': 'high', 'explanation': 'w'}]}
+    run(['audit'], 1, 1, lambda k, i: (found, 'gpt-6-astra', 0, None), client_call(c))
+    lease = lambda model: c.post('/jobs/lease', json={'kinds': ['disprove'], 'model': model}, headers=H).json()
+    assert lease('gpt-6.3-astra') == [] and lease('') == []
+    j = lease('gemini-helium')[0]
+    r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gpt-x', 'result': {'verdict': 'stands', 'reason': 'r'}}, headers=H)
+    assert r.status_code == 422
+    d = c.get('/activity', headers=H).json()
+    assert d['contributors'][0]['refused'] == 1 and any(x['last_refusal'] for x in d['jobs']) and j['lease_token'] not in json.dumps(d)
+    job = db.execute('select status, error, attempts from job where id=%s', (j['id'],)).fetchone()
+    assert job['status'] == 'queued' and job['error'].startswith('refused:') and job['attempts'] == 1     # released, reason kept
+    j = lease('gemini-helium')[0]
+    send = lambda: c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gemini-helium', 'result': {'verdict': 'stands', 'reason': 'r'}}, headers=H).json()
+    send()
+    assert send() == {'already_saved': True}
+
+def test_a_job_that_keeps_expiring_fails_its_paper(db):
+    db.execute("update job set status='leased', attempts=99, expires_at=now()-interval '1 minute' where kind='audit' or kind='extract'")
+    p = db.execute("select payload->>'paper' p from job where kind in ('audit','extract') limit 1").fetchone()['p']
+    db.execute("update paper set state='chosen' where id=%s", (p,))
+    store.lease(db, 'w', ['judge'])
+    assert db.execute('select state from paper where id=%s', (p,)).fetchone()['state'] == 'failed'
+
+def test_parallel_leases_cannot_pass_the_contributor_cap(db, monkeypatch):
+    monkeypatch.setenv('CONTRIB_TOKENS', 'codex:outsider')
+    db.execute("delete from job; update paper set licence='cc-by-4.0'")
+    pid = db.execute('select id, passage_sha256 p from paper limit 1').fetchone()
+    for i in range(20): store.enqueue(db, 'audit', f'k{i}', {'paper': pid['id'], 'passage_sha256': pid['p']})
+    c = TestClient(app)
+    with cf.ThreadPoolExecutor(16) as pool:
+        got = list(pool.map(lambda _: c.post('/jobs/lease', json={'kinds': ['audit']}, headers={'X-Agent-Token': 'outsider'}), range(16)))
+    assert sum(len(r.json()) for r in got if r.status_code == 200) == 3

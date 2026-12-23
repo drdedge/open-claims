@@ -72,6 +72,10 @@ drop trigger if exists paper_state_note on paper;
 create trigger paper_state_note after insert or update of state on paper for each row execute function note_state();
 create table if not exists source_total(      -- how much the source itself holds, and when that was read
   source text primary key, total bigint not null, as_of date not null, note text not null default '');
+create table if not exists repair_done(name text primary key);     -- one-off repairs already made
+with first as (insert into repair_done values('requeue-disprove-1') on conflict do nothing returning 1)
+update job set status='queued', attempts=0, error=null, lease_token=null            -- GPT was handed GPT findings and could not answer
+  where kind='disprove' and status in ('queued','failed') and exists(select 1 from first);
 create table if not exists provider_gate(provider text primary key, next_at timestamptz not null);
 create table if not exists harvest_state(key text primary key, token text, done boolean not null default false);
 create table if not exists spend(month text primary key, usd double precision not null default 0);

@@ -22,17 +22,27 @@ def enqueue(db, kind, key, payload, priority=0):
 
 OPEN_LICENCE = '(creativecommons|^cc[- 0])'
 
-def lease(db, agent, kinds, n=1, seconds=600, open_only=False):
+def lease(db, agent, kinds, n=1, seconds=600, open_only=False, model=''):
+    """A disprove job is offered only to a model from another company than the one that made the finding,
+    so a caller that does not say what it is gets none."""
+    kinds = [k for k in kinds if k != 'disprove' or model]
+    own = [r['detector'] for r in db.execute('select distinct detector from finding').fetchall() if model and family(r['detector']) == family(model)]
     token = secrets.token_hex(16)
     if month_spend(db) >= float(os.environ.get('MAX_MODEL_USD', '30')): return []   # the monthly stop
     with db.transaction():
-        db.execute("update job set status='failed', error='lease expired too often' where status='leased' and expires_at<now() and attempts>=%s", (MAX_ATTEMPTS,))
-        return db.execute("""update job set status='leased', lease_token=%s, leased_by=%s, attempts=attempts+1,
+        dead = db.execute("""update job set status='failed', error='lease expired too often' where status='leased' and expires_at<now()
+              and attempts>=%s returning kind, payload->>'paper' paper""", (MAX_ATTEMPTS,)).fetchall()
+        for d in dead:
+            if d['kind'] in ('audit', 'extract'): set_state(db, d['paper'], 'failed', f"{d['kind']}: lease expired too often")
+        got = db.execute("""update job set status='leased', lease_token=%s, leased_by=%s, attempts=attempts+1,
               expires_at=now()+make_interval(secs=>%s)
             where id in (select id from job where kind=any(%s) and (status='queued' or (status='leased' and expires_at<now()))
                          and (not %s or payload->>'paper' in (select id from paper where lower(coalesce(licence,'')) ~ %s))
+                         and (kind<>'disprove' or payload->>'finding_id' in (select id::text from finding where status='unconfirmed' and detector<>all(%s)))
                          order by priority desc, id for update skip locked limit %s)
-            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, list(kinds), open_only, OPEN_LICENCE, n)).fetchall()
+            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, kinds, open_only, OPEN_LICENCE, own, n)).fetchall()
+        for j in got: event(db, 'leased', j['id'], agent=agent, model=model)
+        return got
 
 def month_spend(db):
     r = db.execute("select usd from spend where month=to_char(now(),'YYYY-MM')").fetchone()
@@ -67,6 +77,7 @@ def complete(db, job_id, token, result, model):
     """Accept one result, once, from the current lease holder."""
     with db.transaction():
         job = db.execute("select * from job where id=%s for update", (job_id,)).fetchone()
+        if job and job['status'] == 'done' and job['lease_token'] == token: return {'already_saved': True}   # the reply was lost
         if not job or job['status'] != 'leased' or job['lease_token'] != token: raise Refused('not your lease', 409)
         if not model: raise Refused('model is required')
         check(result, PROMPTS[job['kind']][2])
@@ -80,6 +91,8 @@ def fail(db, job_id, token, error):
           where id=%s and lease_token=%s and status='leased' returning status, kind, payload->>'paper' paper""",
           (MAX_ATTEMPTS, error[:500], job_id, token)).fetchone()
     if not r: raise Refused('not your lease', 409)
+    agent = db.execute('select leased_by from job where id=%s', (job_id,)).fetchone()['leased_by']
+    event(db, 'failed', job_id, agent=agent, error=error[:300])
     if r['status'] == 'failed' and r['kind'] in ('audit', 'extract'): set_state(db, r['paper'], 'failed', f"{r['kind']}: {error}")
     return r['status']
 
@@ -135,7 +148,7 @@ def on_audit(db, p, result, model):
     for name in ('source_data_files', 'figures', 'code_and_data'):      # keep what the loader found about the files
         db.execute("insert into audit_run(paper_id,check_name,outcome) values(%s,%s,'not run') on conflict do nothing", (p['paper'], name))
     for f in db.execute("select id from finding where paper_id=%s and status='unconfirmed' and detector<>'science-audit-files'", (p['paper'],)).fetchall():
-        enqueue(db, 'disprove', str(f['id']), {**p, 'finding_id': f['id']}, 1)
+        enqueue(db, 'disprove', str(f['id']), {**p, 'finding_id': f['id']}, 0)
     job = db.execute("select priority from job where kind='audit' and payload->>'paper'=%s", (p['paper'],)).fetchone()
     set_state(db, p['paper'], 'audited')
     enqueue(db, 'extract', p['passage_sha256'] + ':extract-v3', p, job['priority'] if job else 0)      # facts come after the audit

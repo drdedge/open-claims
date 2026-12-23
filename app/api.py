@@ -41,6 +41,7 @@ class Lease(BaseModel):
     kinds: list[str]
     n: int = Field(1, ge=1, le=50)
     seconds: int = Field(600, ge=30, le=3600)
+    model: str = Field('', max_length=80)
 class Beat(BaseModel):
     lease_token: str
 class Result(BaseModel):
@@ -58,13 +59,14 @@ def lease(body: Lease, x_agent_token: str = Header('')):
     name = worker_or_contributor(x_agent_token)
     outsider = name.startswith('contrib:')
     if outsider and not set(body.kinds) <= CONTRIB_KINDS: raise HTTPException(403, 'a contributor token takes audit, disprove and extract jobs only')
-    with database.connect() as db:
-        if outsider:
+    with database.connect() as db, db.transaction():
+        if outsider:      # one at a time per contributor, or parallel requests all pass the count
+            db.execute('select pg_advisory_xact_lock(hashtext(%s))', (name,))
             held = db.execute("""select count(*) filter (where status='leased' and expires_at>now()) holding,
                   count(*) filter (where status='done' and done_at>now()-interval '1 day') today from job where leased_by=%s""", (name,)).fetchone()
             if held['holding'] >= CONTRIB_OPEN or held['today'] >= CONTRIB_DAILY:
                 raise HTTPException(429, 'contributor limit: 3 jobs held at once, 200 finished a day')
-        jobs = store.lease(db, name, body.kinds, 1 if outsider else body.n, body.seconds, open_only=outsider)
+        jobs = store.lease(db, name, body.kinds, 1 if outsider else body.n, body.seconds, open_only=outsider, model=body.model)
         return [{**j, 'not_model': j['payload'].get('not_model'), 'inputs': store.inputs(db, j),
                  'instructions': PROMPTS[j['kind']][1], 'schema': PROMPTS[j['kind']][2]} for j in jobs]
 
@@ -78,7 +80,13 @@ def result(job_id: int, body: Result, x_agent_token: str = Header('')):
     name = worker_or_contributor(x_agent_token)
     with database.connect() as db:
         if not name.startswith('contrib:'): store.add_spend(db, body.cost_usd)
-        return store.complete(db, job_id, body.lease_token, body.result, body.model)
+        try: return store.complete(db, job_id, body.lease_token, body.result, body.model)
+        except store.Refused as e:        # noted outside the transaction that was just rolled back
+            store.event(db, 'refused', job_id, agent=name, model=body.model, error=str(e)[:300])
+            if e.status == 422:      # give the job back with the reason on it; the attempt still counts
+                try: store.fail(db, job_id, body.lease_token, 'refused: ' + str(e))
+                except store.Refused: pass
+            raise
 
 @app.post('/jobs/{job_id}/fail')
 def failed(job_id: int, body: Failure, x_agent_token: str = Header('')):
@@ -126,6 +134,31 @@ def claims(q: str = '', kind: str = '', paper: str = '', limit: int = 100, offse
         from claim c join paper p on p.id=c.paper_id join passage s on s.sha256=c.passage_sha256
         where (%s='' or c.statement ilike %s) and (%s='' or c.kind=%s) and (%s='' or p.id=%s)
         order by c.created_at desc, c.sha256 limit %s offset %s""", (bool(contributor(x_agent_token)), q, like(q), kind, kind, paper, paper, *page(limit, offset)))
+
+@app.get('/activity')
+def activity(x_agent_token: str = Header('')):
+    """Who has been doing what: per contributor jobs held, done, failed and refused, when last seen and with which
+    models; and the last 100 jobs touched, with how many findings or claims each gave. Never any token."""
+    agent(x_agent_token, read=True)
+    if contributor(x_agent_token): raise HTTPException(403, 'not for contributor tokens')
+    with database.connect() as db:
+        q = lambda sql: db.execute(sql).fetchall()
+        return {'contributors': q("""select e.agent, max(e.at)::text last_seen,
+                    count(*) filter (where e.kind='leased') leased, count(*) filter (where e.kind='failed') failed,
+                    count(*) filter (where e.kind='refused') refused,
+                    (select count(*) from job j where j.leased_by=e.agent and j.status='done') done,
+                    (select count(*) from job j where j.leased_by=e.agent and j.status='leased' and j.expires_at>now()) holding,
+                    array_remove(array_agg(distinct nullif(e.model,'')), null) models
+                  from (select at, case when kind like '%%\\_done' then 'done' else kind end kind,
+                          data->>'agent' agent, coalesce(data->>'model','') model from event) e
+                  where e.agent is not null group by e.agent order by 2 desc"""),
+                'queue': q('select kind, status, count(*) n from job group by 1,2 order by 1,2'),
+                'jobs': q("""select id, kind, status, attempts, leased_by agent, error,
+                    (select data->>'model' from event e where e.kind=j.kind||'_done' and e.ref=j.id::text limit 1) model,
+                    coalesce(jsonb_array_length(result->'findings'), jsonb_array_length(result->'claims')) items,
+                    result->>'verdict' verdict,
+                    (select data->>'error' from event e where e.kind='refused' and e.ref=j.id::text order by seq desc limit 1) last_refusal
+                  from job j where leased_by is not null order by coalesce(done_at, expires_at) desc nulls last limit 100""")}
 
 _pipeline = {'at': 0.0, 'body': None}
 

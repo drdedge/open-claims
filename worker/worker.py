@@ -42,10 +42,28 @@ def cloud_run_token(audience):
           + audience, headers={'Metadata-Flavor': 'Google'})
     return urllib.request.urlopen(req, timeout=10).read().decode()
 
-def run(kinds, max_jobs, max_usd, answer, call=http):
+def gemini(model, project, kind, inputs):
+    """A Gemini model on Vertex AI, signed in as the machine's service account. Used where Claude may not be:
+    to try to disprove findings that GPT or Claude made."""
+    from app.prompts import PROMPTS
+    req = urllib.request.Request('http://metadata.google.internal/computeMetadata/v1/instance/service-accounts/default/token',
+                                 headers={'Metadata-Flavor': 'Google'})
+    token = json.load(urllib.request.urlopen(req, timeout=10))['access_token']
+    _, system, schema = PROMPTS[kind]
+    body = {'systemInstruction': {'parts': [{'text': system}]}, 'contents': [{'role': 'user', 'parts': [{'text': render(kind, inputs)}]}],
+            'generationConfig': {'responseMimeType': 'application/json', 'responseJsonSchema': schema, 'maxOutputTokens': 16000}}
+    url = f'https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/google/models/{model}:generateContent'
+    r = json.load(urllib.request.urlopen(urllib.request.Request(url, data=json.dumps(body).encode(),
+          headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}), timeout=300))
+    u = r.get('usageMetadata', {})
+    cost = (u.get('promptTokenCount', 0) * 1.5 + (u.get('candidatesTokenCount', 0) + u.get('thoughtsTokenCount', 0)) * 7.5) / 1e6
+    try: return json.loads(''.join(p.get('text', '') for p in r['candidates'][0]['content']['parts'] if not p.get('thought'))), model, cost, None
+    except (KeyError, IndexError, ValueError): return None, model, cost, 'unreadable answer'
+
+def run(kinds, max_jobs, max_usd, answer, call=http, model=''):
     done = spent = errors = 0
     while done < max_jobs and spent < max_usd and errors < 3:       # three in a row means something is broken, so stop
-        jobs = call('/jobs/lease', {'kinds': kinds, 'n': 1})
+        jobs = call('/jobs/lease', {'kinds': kinds, 'n': 1, **({'model': model} if model else {})})
         if not jobs: break
         j = jobs[0]; done += 1
         try:
@@ -63,11 +81,14 @@ def run(kinds, max_jobs, max_usd, answer, call=http):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--kinds', default='audit,extract,judge,confirm,verify')
-    ap.add_argument('--max-jobs', type=int, default=20); ap.add_argument('--max-usd', type=float, default=1.0); a = ap.parse_args()
+    ap.add_argument('--gemini', help='answer with this Gemini model instead of Claude'); ap.add_argument('--max-jobs', type=int, default=20); ap.add_argument('--max-usd', type=float, default=1.0); a = ap.parse_args()
     import anthropic
     if os.environ.get('CLOUD_RUN_JOB'): os.environ['ID_TOKEN'] = cloud_run_token(os.environ['PIPELINE_URL'])
     # On Google Cloud, set VERTEX_PROJECT to bill model calls there. Otherwise the usual Anthropic credentials are used.
     vp = os.environ.get('VERTEX_PROJECT')
-    client = anthropic.AnthropicVertex(project_id=vp, region=os.environ.get('VERTEX_REGION', 'global')) if vp else anthropic.Anthropic()
-    n, usd = run(a.kinds.split(','), a.max_jobs, a.max_usd, lambda k, i: claude(client, k, i))
+    if a.gemini: answer = lambda k, i: gemini(a.gemini, vp, k, i)
+    else:
+        client = anthropic.AnthropicVertex(project_id=vp, region=os.environ.get('VERTEX_REGION', 'global')) if vp else anthropic.Anthropic()
+        answer = lambda k, i: claude(client, k, i)
+    n, usd = run(a.kinds.split(','), a.max_jobs, a.max_usd, answer, model=a.gemini or '')
     print(f'{n} jobs, ${usd:.2f}')

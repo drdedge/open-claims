@@ -35,9 +35,10 @@ def search_problems(q: str = '', kind: str = '', limit: int = 20) -> list[dict]:
     return api('/problems', q=q, kind=kind, limit=limit)
 
 @mcp.tool()
-def lease_job(kinds: str = 'audit,extract,judge,confirm,verify') -> dict:
-    """Take one job. Returns instructions, an answer schema, the material, and a lease_token to send back."""
-    jobs = api('/jobs/lease', {'kinds': kinds.split(','), 'n': 1, 'seconds': 1800})
+def lease_job(kinds: str = 'audit,extract,judge,confirm,verify', model: str = '') -> dict:
+    """Take one job. Returns instructions, an answer schema, the material, and a lease_token to send back.
+    model is your own model id; disprove jobs are only offered when you give it."""
+    jobs = api('/jobs/lease', {'kinds': kinds.split(','), 'n': 1, 'seconds': 1800, 'model': model})
     if not jobs: return {'job': None}
     j = jobs[0]
     return {'job': j['id'], 'lease_token': j['lease_token'], 'page': openclaims.brief(j)}
