@@ -132,7 +132,7 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
         db.execute("""insert into audit_run(paper_id,check_name,outcome) values(%s,'corrections',%s) on conflict do nothing""",
                    (r['id'], 'not checked' if listed is None else f'{len(listed)} listed by Europe PMC'))
         may_keep = bool(re.search(store.OPEN_LICENCE, (r['licence'] or '').lower()))
-        outcome, hits = files(r['url'] if r['source'] == 'europepmc' else '', may_keep)
+        outcome, hits = files(r['url'] if r['source'] in ('europepmc', 'plos', 'elife') else '', may_keep)
         found_links = linked(db.execute('select text from passage where sha256=%s', (sha,)).fetchone()['text'], may_keep)
         for d in found_links:
             db.execute('insert into dataset(paper_id,url,version,licence,bytes,status,inventory) values(%s,%s,%s,%s,%s,%s,%s) on conflict do nothing',

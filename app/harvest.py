@@ -1,6 +1,6 @@
 """Metadata and abstracts from providers that publish a way to harvest them.
 Each page is stored together with the place to carry on from, so a stopped run resumes and nothing is fetched twice.
-usage: python -m app.harvest <arxiv|zenodo|europepmc|biorxiv|medrxiv> [--since 2026-12-01] [--max 1000] [--set physics:physics:chem-ph]"""
+usage: python -m app.harvest <arxiv|zenodo|europepmc|biorxiv|medrxiv|plos|elife> [--since 2026-12-01] [--max 1000] [--set physics:physics:chem-ph]"""
 import argparse, datetime, html, json, re, urllib.parse, xml.etree.ElementTree as ET
 from . import db as database, net
 
@@ -26,7 +26,8 @@ def arxiv(state, since, setspec):
         m = r.find('.//a:arXiv', NS)
         if m is None: continue
         f = lambda k: m.findtext('a:' + k, '', NS)
-        if f('created') < since: continue                  # an old paper that was only revised
+        # an old paper that was only revised: 'created' can carry the new date, so the id's year and month decide too
+        if f('created') < since or '/' in f('id') or f('id')[:4] < since[2:4] + since[5:7]: continue
         rows.append(dict(source='arxiv', ident=f('id'), doi=f('doi') or None, title=f('title'), abstract=f('abstract'), date=f('created'),
                          licence=f('license') or None, url='https://arxiv.org/abs/' + f('id'), topics=f('categories').split()))
     return rows, token
@@ -67,7 +68,39 @@ def rxiv(server):
         return rows, str(cursor) if items and cursor < int(d['messages'][0].get('total', 0)) else None
     return page
 
-SOURCES = {'arxiv': arxiv, 'zenodo': zenodo, 'europepmc': europepmc, 'biorxiv': rxiv('biorxiv'), 'medrxiv': rxiv('medrxiv')}
+def plos(state, since, setspec):
+    """PLOS search API. Every PLOS article is openly licensed (CC BY, or CC0 for some government authors)."""
+    start = int(state or 0)
+    q = {'q': setspec or '*:*', 'fq': ['doc_type:full', f'publication_date:[{since}T00:00:00Z TO *]'], 'wt': 'json', 'rows': 100,
+         'start': start, 'sort': 'publication_date asc,id asc', 'fl': 'id,title,abstract,publication_date'}
+    d = json.loads((yield 'https://api.plos.org/search?' + urllib.parse.urlencode(q, doseq=True)))['response']
+    rows = [dict(source='plos', ident=r['id'], doi=r['id'], title=r.get('title'), abstract=' '.join(r.get('abstract') or []),
+                 date=r.get('publication_date', '')[:10], licence='cc-by', url=f'https://journals.plos.org/plosone/article?id={r["id"]}', topics=[])
+            for r in d['docs']]
+    start += len(d['docs'])
+    return rows, str(start) if d['docs'] and start < d['numFound'] else None
+
+ELIFE_TYPES = ('research-article', 'research-advance', 'short-report', 'tools-resources')
+
+def elife(state, since, setspec):
+    """eLife public API, newest version first (it ignores date filters), stopping at versions older than `since`.
+    The list has no abstracts, so each new research article on the page is asked for once."""
+    page = int(state or 1)
+    q = {'page': page, 'per-page': 20, 'order': 'desc'}
+    d = json.loads((yield 'https://api.elifesciences.org/articles?' + urllib.parse.urlencode(q)))
+    rows = []
+    for item in d['items']:
+        if (item.get('published') or '') < since: continue     # an old paper with a new version
+        if item.get('type') not in ELIFE_TYPES or not re.fullmatch(r'\d{1,8}', str(item.get('id'))): continue
+        a = json.loads((yield f'https://api.elifesciences.org/articles/{item["id"]}'))
+        abstract = ' '.join(b.get('text', '') for b in (a.get('abstract') or {}).get('content', []))
+        rows.append(dict(source='elife', ident=str(a['id']), doi=a.get('doi'), title=a.get('title'), abstract=abstract,
+                         date=(a.get('published') or '')[:10], licence=(a.get('copyright') or {}).get('license'),
+                         url=f'https://elifesciences.org/articles/{a["id"]}', topics=[]))
+    newer = d['items'] and (d['items'][-1].get('versionDate') or '') >= since
+    return rows, str(page + 1) if newer and page * 20 < d['total'] else None
+
+SOURCES = {'plos': plos, 'elife': elife, 'arxiv': arxiv, 'zenodo': zenodo, 'europepmc': europepmc, 'biorxiv': rxiv('biorxiv'), 'medrxiv': rxiv('medrxiv')}
 
 def run(db, source, since, setspec='', limit=1000, get=None):
     """Harvest until the source is exhausted or about `limit` records have been read. Returns papers added."""
@@ -80,8 +113,9 @@ def run(db, source, since, setspec='', limit=1000, get=None):
     while seen < limit:
         step = SOURCES[source](state, since, setspec)
         url = next(step)
-        try: step.send(get(url))
-        except StopIteration as end: rows, state = end.value
+        while True:                                          # a page may need more than one request
+            try: url = step.send(get(url))
+            except StopIteration as end: rows, state = end.value; break
         with db.transaction():                              # the rows and the place to resume from, together
             for r in rows:
                 seen += 1

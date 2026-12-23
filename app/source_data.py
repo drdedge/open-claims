@@ -2,6 +2,7 @@
 usage as a child process: python -m app.source_data file.xlsx ...   prints the hits as JSON."""
 import io, json, os, pathlib, re, subprocess, sys, tempfile, zipfile
 from . import net
+from .fulltext import plos_file
 
 BOOKS, MAX_FILES, MAX_UNPACKED = ('.xlsx', '.xlsm', '.csv', '.tsv'), 30, 150_000_000
 
@@ -33,18 +34,75 @@ def examine(paths):
     except (subprocess.TimeoutExpired, ValueError, OSError): pass
     return {'hits': [], 'previews': [], 'failed': True}
 
+MAX_DATA_FILES, MAX_DATA_BYTES = 6, 60_000_000
+
+def elife_files(number, gate):
+    """[(name, address)] of the source-data spreadsheets and archives in an eLife article."""
+    article = json.loads(net.get(f'https://api.elifesciences.org/articles/{number}', gate, tries=2))
+    found = {}
+    def walk(x):
+        if isinstance(x, list):
+            for y in x: walk(y)
+        elif isinstance(x, dict):
+            for f in [*x.get('sourceData', []), *x.get('additionalFiles', [])]:
+                name, address = str(f.get('filename', '')), str(f.get('uri', ''))
+                if name.lower().endswith(BOOKS + ('.zip',)) and address.startswith('https://cdn.elifesciences.org/'): found[name] = address
+            for v in x.values(): walk(v)
+    walk(article)
+    return list(found.items())
+
+def plos_files(doi, gate):
+    """[(name, address)] of the supplementary spreadsheets and archives, as the article's XML lists them."""
+    xml = net.get(plos_file(doi, 'manuscript'), gate, tries=2).decode('utf-8', 'replace')
+    kinds = {'spreadsheetml.sheet': '.xlsx', 'ms-excel.sheet.macroenabled': '.xlsm', 'text/csv': '.csv', 'tab-separated': '.tsv', '/zip': '.zip'}
+    out = []
+    for tag in re.findall(r'<supplementary-material\b[^>]*>', xml):
+        ident, mime = re.search(r'\sid="([a-z]+\.\d+\.s\d+)"', tag), re.search(r'mimetype="([^"]+)"', tag)
+        suffix = mime and next((s for k, s in kinds.items() if k in mime[1].lower()), None)
+        if ident and suffix: out.append((ident[1] + suffix, plos_file('10.1371/journal.' + ident[1], 'supplementary')))
+    return out
+
+def download(files, folder, gate, keep_as, missed):
+    """Write up to the limits into folder; spreadsheets inside archives are unpacked. Returns the spreadsheet paths."""
+    books, total = [], 0
+    for n, (name, address) in enumerate(files[:MAX_DATA_FILES]):
+        try: raw = net.get(address, gate, tries=2, timeout=300)
+        except Exception as e: print('no file from', address, type(e).__name__); missed.append(name); continue
+        total += len(raw)
+        if total > MAX_DATA_BYTES: break
+        safe = f'{n}_' + re.sub(r'[^A-Za-z0-9_.-]', '_', name)[-80:]
+        if keep_as:
+            d = pathlib.Path(os.environ['FILES_DIR']) / 'source' / keep_as; d.mkdir(parents=True, exist_ok=True); (d / safe).write_bytes(raw)
+        if safe.lower().endswith('.zip'):
+            inside = pathlib.Path(folder) / f'z{n}'; inside.mkdir()
+            try: books += unpack(raw, inside)[1]
+            except (zipfile.BadZipFile, OSError): continue
+        else:
+            p = pathlib.Path(folder) / safe; p.write_bytes(raw); books.append(p)
+    return books
+
 def check(url, gate=None, keep=False):
-    """(outcome, hits) for the paper at this address. Only Europe PMC papers have supplementary files we can fetch so far."""
-    m = re.search(r'PMC\d+', url or '')
-    if not m: return 'not run: supplementary files are only fetched from Europe PMC so far', []
-    try: raw = net.get(f'https://www.ebi.ac.uk/europepmc/webservices/rest/{m[0]}/supplementaryFiles', gate, tries=1, timeout=300)
-    except Exception as e: return f'not run: no supplementary files could be had ({type(e).__name__})', []
-    if keep and os.environ.get('FILES_DIR'):                     # only where the licence allows
-        d = pathlib.Path(os.environ['FILES_DIR']) / 'source'; d.mkdir(parents=True, exist_ok=True)
-        (d / f'{m[0]}.zip').write_bytes(raw)
+    """(outcome, hits) for the paper at this address. Supplementary files are fetched from Europe PMC, PLOS and eLife."""
+    url = url or ''
+    pmc, plos = re.search(r'PMC\d+', url), re.search(r'10\.1371/journal\.[a-z]+\.\d+', url)
+    elife = re.match(r'https://elifesciences\.org/articles/(\d{1,8})$', url)
+    if not (pmc or plos or elife): return 'not run: supplementary files are only fetched from Europe PMC, PLOS and eLife so far', []
+    keep = bool(keep and os.environ.get('FILES_DIR'))             # only where the licence allows
     with tempfile.TemporaryDirectory() as folder:
-        try: _, books = unpack(raw, folder)
-        except (zipfile.BadZipFile, OSError) as e: return f'failed: {type(e).__name__}', []
+        try:
+            if pmc:
+                raw = net.get(f'https://www.ebi.ac.uk/europepmc/webservices/rest/{pmc[0]}/supplementaryFiles', gate, tries=1, timeout=300)
+                if keep:
+                    d = pathlib.Path(os.environ['FILES_DIR']) / 'source'; d.mkdir(parents=True, exist_ok=True)
+                    (d / f'{pmc[0]}.zip').write_bytes(raw)
+                try: books = unpack(raw, folder)[1]
+                except (zipfile.BadZipFile, OSError) as e: return f'failed: {type(e).__name__}', []
+            else:
+                files = plos_files(plos[0], gate) if plos else elife_files(elife[1], gate)
+                missed = []
+                books = download(files, folder, gate, keep and (plos[0].replace('/', '_') if plos else f'elife_{elife[1]}'), missed)
+                if missed and not books: return f'failed: {len(missed)} data files could not be downloaded', []
+        except Exception as e: return f'not run: no supplementary files could be had ({type(e).__name__})', []
         if not books: return 'not run: the supplementary files hold no spreadsheets', []
         result = examine(books)
         if result.get('failed'): return 'failed: the scanner stopped with an error', []

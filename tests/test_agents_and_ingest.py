@@ -2,7 +2,7 @@ import asyncio, json, os, subprocess, sys, time, urllib.error
 import pytest
 from fastapi.testclient import TestClient
 from test_pipeline import db, H, fake, client_call, ABSTRACT          # noqa: F401  (db is a fixture)
-from app import harvest, net, store
+from app import fulltext, harvest, net, store
 from app.api import app
 from worker.worker import run
 
@@ -23,6 +23,9 @@ def test_harvest_resumes_and_never_duplicates(db):
     assert 'resumptionToken=next' in asked[-1]
     assert harvest.run(db, 'arxiv', '2026-12-01', get=get) == 0 and len(asked) == 2 # finished: no request at all
     assert db.execute("select count(*) c from paper where id like 'arxiv:2612.%%'").fetchone()['c'] == 3
+
+def test_revised_old_arxiv_papers_are_not_new(db):
+    assert harvest.run(db, 'arxiv', '2026-12-01', get=lambda url: oai(['2612.1', '0803.0058', 'math/0601001'], '')) == 1
 
 def test_gate_is_shared_between_workers(db, monkeypatch):
     monkeypatch.setitem(net.INTERVAL, 'arxiv', 0.2)
@@ -81,3 +84,30 @@ def test_data_and_code_links_are_found_nearest_the_availability_statement_first(
     from app import datasets
     text = 'We used github.com/some/tool.git. ' + 'x ' * 500 + 'Data availability: https://zenodo.org/records/1234567 and 10.6084/m9.figshare.7654321.v2.'
     assert datasets.links(text) == [('zenodo', '1234567'), ('figshare', '7654321'), ('github', 'some/tool')]
+
+def test_plos_and_elife_pages_become_papers(db):
+    plos = json.dumps({'response': {'numFound': 1, 'docs': [{'id': '10.1371/journal.pone.0000001', 'title': 'P title',
+                       'abstract': ['P abstract'], 'publication_date': '2026-12-02T00:00:00Z'}]}}).encode()
+    listing = json.dumps({'total': 90, 'items': [{'id': '12345', 'type': 'research-article', 'published': '2026-12-03T00:00:00Z'},
+                          {'id': '999', 'type': 'correction', 'published': '2026-12-03T00:00:00Z'},
+                          {'id': '111', 'type': 'research-article', 'published': '2024-05-30T00:00:00Z', 'versionDate': '2024-05-30T00:00:00Z'}]}).encode()
+    article = json.dumps({'id': '12345', 'doi': '10.7554/eLife.12345', 'title': 'E title', 'published': '2026-12-03T00:00:00Z',
+                          'copyright': {'license': 'CC-BY-4.0'}, 'abstract': {'content': [{'type': 'paragraph', 'text': 'E abstract'}]}}).encode()
+    asked = []
+    def get(url):
+        asked.append(url)
+        return plos if 'plos' in url else article if url.endswith('/12345') else listing
+    assert harvest.run(db, 'plos', '2026-12-01', get=get) == 1
+    assert harvest.run(db, 'elife', '2026-12-01', get=get) == 1
+    assert len(asked) == 3                                   # neither the correction nor the old paper is asked for
+    ids = {r['id'] for r in db.execute("select id from paper where source in ('plos','elife')")}
+    assert ids == {'doi:10.1371/journal.pone.0000001', 'doi:10.7554/elife.12345'}
+
+def test_plos_and_elife_full_text_and_storage_host():
+    assert 'journals.plos.org/plosbiology/' in next(fulltext.urls('doi:10.1371/journal.pbio.3000001', 'plos'))[0]
+    assert next(fulltext.urls('doi:10.7554/elife.12345', 'elife'))[0].endswith('/articles/12345')
+    body = {'body': [{'type': 'section', 'title': 'Results', 'content': [{'type': 'paragraph', 'text': 'Cells <i>grew</i>.'}]}]}
+    assert fulltext.from_elife(json.dumps(body)) == 'Results\n\nCells grew.'
+    assert net.allowed('https://plos-corpus-prod.storage.googleapis.com/10.1371/x.xml?sig=1')   # where the XML redirects to
+    for url in ('https://storage.googleapis.com/someone-else/x', 'https://someone-else.storage.googleapis.com/x'):
+        assert not net.allowed(url)

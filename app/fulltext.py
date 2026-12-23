@@ -31,6 +31,35 @@ def from_jats(raw):
     for t in body.find_all(['p', 'title', 'sec', 'caption', 'table-wrap']): t.append('\n\n')
     return tidy(body.get_text())
 
+def from_elife(raw):
+    """The body of an eLife API article: sections, paragraphs, tables and figure captions."""
+    out = []
+    def walk(x):
+        if isinstance(x, list):
+            for y in x: walk(y)
+        elif isinstance(x, dict):
+            for k in ('title', 'text', 'label'):
+                if isinstance(x.get(k), str): out.append(x[k])
+            for k in ('content', 'caption', 'assets', 'items', 'tables', 'footnotes'):
+                if k in x: walk(x[k])
+        elif isinstance(x, str): out.append(x)
+    walk(json.loads(raw).get('body') or [])
+    return tidy(re.sub(r'<[^>]+>', '', '\n\n'.join(out)))
+
+def plos_article(paper_id):
+    """The article's DOI if it is a PLOS one, else None."""
+    m = re.search(r'10\.1371/(journal\.[a-z]+\.\d+)$', paper_id)
+    return m and m[0]
+
+# the journal site serves each journal under its own path
+PLOS_JOURNALS = {'pone': 'plosone', 'pbio': 'plosbiology', 'pmed': 'plosmedicine', 'pgen': 'plosgenetics', 'pcbi': 'ploscompbiol',
+                 'ppat': 'plospathogens', 'pntd': 'plosntds', 'pgph': 'globalpublichealth', 'pdig': 'digitalhealth', 'pclm': 'climate',
+                 'pwat': 'water', 'pstr': 'sustainabilitytransformation', 'pmen': 'mentalhealth', 'pcsy': 'complexsystems'}
+
+def plos_file(doi, kind):
+    journal = PLOS_JOURNALS.get(doi.split('.')[2], 'plosone')
+    return f'https://journals.plos.org/{journal}/article/file?id={doi}&type={kind}'
+
 def urls(paper_id, source, gate=None):
     """(url, parser) pairs to try, best first."""
     if source == 'arxiv':
@@ -45,6 +74,10 @@ def urls(paper_id, source, gate=None):
             if f['key'].lower().endswith('.pdf') and f['size'] <= MAX_BYTES and link.startswith('https://zenodo.org/api/records/'):
                 yield urllib.parse.quote(link, safe=':/%'), from_pdf
                 return
+    elif source == 'plos' and (doi := plos_article(paper_id)):
+        yield plos_file(doi, 'manuscript'), from_jats
+    elif source == 'elife' and (m := re.search(r'10\.7554/elife\.(\d+)', paper_id, re.I)):
+        yield f'https://api.elifesciences.org/articles/{m[1]}', from_elife
     elif source == 'europepmc' and (m := re.search(r'PMC\d+', paper_id)):
         yield f'https://www.ebi.ac.uk/europepmc/webservices/rest/{m[0]}/fullTextXML', from_jats
 
