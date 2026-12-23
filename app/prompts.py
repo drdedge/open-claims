@@ -17,7 +17,7 @@ PROMPTS = {
    'quote: exact characters copied from the passage, whole sentences. explanation: what is wrong, which result it touches, '
    'and the innocent explanation you ruled out. script: for numbers_disagree and arithmetic_or_statistics, a short Python '
    'program that recomputes the problem from numbers copied from the paper (run it if you can, and drop the finding if it '
-   'does not reproduce); otherwise an empty string. severity is your first guess. Do not report style, typos or things you '
+   'does not reproduce), using only the Python standard library; otherwise an empty string. severity is your first guess. Do not report style, typos or things you '
    'only suspect.' + DATA,
    obj(findings={'type': 'array', 'items': obj(quote=S, category=enum('numbers_disagree', 'arithmetic_or_statistics',
        'overclaim', 'missing_check', 'proof_gap', 'machine_text', 'data_or_code_mismatch', 'missing_material', 'other'), severity=enum('high', 'medium', 'low'), explanation=S, script=S)})),
