@@ -8,6 +8,7 @@ COPY loaders loaders
 COPY worker worker
 COPY client client
 COPY web web
+COPY eval eval
 COPY results results
 COPY review.py AGENTS.md ./
 RUN useradd -r svc
