@@ -43,7 +43,7 @@ def candidates(db, text, k=3, min_score=12.0, min_shared=3, not_from='', kinds=N
 def match_claim(db, sha, k=2):
     c = db.execute('select c.statement, c.kind, c.paper_id, p.title, p.topics from claim c join paper p on p.id=c.paper_id where c.sha256=%s', (sha,)).fetchone()
     if c['kind'] != 'result': return 0
-    mathsy = not c['topics'] or any(t.split('.')[0] in ('math', 'cs', 'math-ph') for t in c['topics'])
+    mathsy = any(t.split('.')[0] in ('math', 'cs', 'math-ph') for t in c['topics'])
     found = candidates(db, c['title'] + ' ' + c['statement'], k, not_from=c['paper_id'], kinds=None if mathsy else ['paper', 'biology'])
     from .store import enqueue
     for f in found:

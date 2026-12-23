@@ -22,12 +22,12 @@ def brief(job):
     i = job['inputs']
     parts = [f'# Job {job["id"]}: {job["kind"]}', job['instructions']]
     if job.get('not_model'): parts.append(f'This job must be answered by a model other than {job["not_model"]}.')
-    parts += ['## Answer with JSON matching this schema', '```json\n' + json.dumps(job['schema']) + '\n```', '## Material',
-              f'<paper>\n{i["passage"]}\n</paper>']
+    parts += ['## Answer with JSON matching this schema', '```json\n' + json.dumps(job['schema']) + '\n```', '## Material']
     for k in ('claim', 'quote'):
         if k in i: parts.append(f'{k.title()}: {i[k]}')
     if 'problem' in i: parts.append(f'<problem>\n{i["problem_title"]}\n\n{i["problem"]}\n</problem>')
     if 'relation' in i: parts.append(f'Relation given: {i["relation"]}')
+    parts.append(f'<paper>\n{i["passage"]}\n</paper>')      # last and longest, so the question is in view first
     return '\n\n'.join(parts) + '\n'
 
 def lease(kinds, directory, seconds=1800):
