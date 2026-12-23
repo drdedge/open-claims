@@ -20,7 +20,9 @@ from app.prompts import PROMPTS
 from worker.worker import render
 
 # US dollars per million tokens (input, output including thinking). Check current prices before relying on them.
-PRICES = {'gemini-helium': (1.50, 7.50), 'gemini-3.1-flash-lite': (0.25, 1.50)}
+PRICES = {'gemini-helium': (1.50, 7.50), 'gemini-4-hydrogen': (1.50, 7.50), 'gemini-3.1-flash-lite': (0.25, 1.50),
+          # open models sold as managed APIs on Vertex AI, named publisher/model
+          'deepseek-ai/deepseek-v4.1-flash-maas': (0.30, 1.20), 'moonshotai/kimi-k2-thinking-maas': (0.60, 2.50)}
 # cheapest first, so a spend limit still leaves one model fully measured
 DEFAULT = 'gemini-3.1-flash-lite,gemini-helium'
 spent = 0.0
@@ -32,13 +34,38 @@ def endpoint(model, project):
     return (f'https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/google/models/{model}:generateContent',
             {'Authorization': 'Bearer ' + token})
 
+def parsed(text):
+    """The JSON object in an answer that may come with reasoning or a code fence around it."""
+    text = re.sub(r'<think>.*?</think>', '', text or '', flags=re.S)
+    return json.loads(text[text.index('{'):text.rindex('}') + 1])
+
+def request(model, project, system, schema, user):
+    """(url, headers, body, read) for a Gemini model, or for an open model when the name is publisher/model."""
+    if '/' not in model:
+        url, head = endpoint(model, project)
+        body = {'systemInstruction': {'parts': [{'text': system}]}, 'contents': [{'role': 'user', 'parts': [{'text': user}]}],
+                'generationConfig': {'responseMimeType': 'application/json', 'responseJsonSchema': schema, 'maxOutputTokens': 32000,
+                                     'thinkingConfig': {'thinkingLevel': 'low'}}}
+        def read(r):
+            u = r.get('usageMetadata', {})
+            return (u.get('promptTokenCount', 0), u.get('candidatesTokenCount', 0) + u.get('thoughtsTokenCount', 0),
+                    lambda: ''.join(p.get('text', '') for p in r['candidates'][0]['content']['parts'] if not p.get('thought')))
+        return url, head, body, read
+    token = subprocess.check_output(['gcloud', 'auth', 'print-access-token'], text=True).strip()
+    url = f'https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/endpoints/openapi/chat/completions'
+    body = {'model': model, 'max_tokens': 32000, 'messages': [
+        {'role': 'system', 'content': system + '\nAnswer with one JSON object matching this schema, and nothing else:\n' + json.dumps(schema)},
+        {'role': 'user', 'content': user}]}
+    def read(r):
+        u = r.get('usage', {})
+        return u.get('prompt_tokens', 0), u.get('total_tokens', 0) - u.get('prompt_tokens', 0), lambda: r['choices'][0]['message']['content']
+    return url, {'Authorization': 'Bearer ' + token}, body, read
+
 def ask(model, project, kind, inputs):
     """(answer or None, dollars, seconds, problem)"""
     global spent
     _, system, schema = PROMPTS[kind]
-    url, head = endpoint(model, project)
-    body = {'systemInstruction': {'parts': [{'text': system}]}, 'contents': [{'role': 'user', 'parts': [{'text': render(kind, inputs)}]}],
-            'generationConfig': {'responseMimeType': 'application/json', 'responseJsonSchema': schema, 'maxOutputTokens': 32000, 'thinkingConfig': {'thinkingLevel': 'low'}}}
+    url, head, body, read = request(model, project, system, schema, render(kind, inputs))
     for attempt in range(5):
         start = time.time()
         try:
@@ -49,11 +76,12 @@ def ask(model, project, kind, inputs):
             return None, 0, 0, f'{e.code} {e.read().decode()[:200]}'
         except OSError as e:
             time.sleep(5); continue
-        u, (pin, pout) = r.get('usageMetadata', {}), PRICES.get(model, (1.50, 7.50))
-        cost = (u.get('promptTokenCount', 0) * pin + (u.get('candidatesTokenCount', 0) + u.get('thoughtsTokenCount', 0)) * pout) / 1e6
+        tin, tout, answer = read(r)
+        pin, pout = PRICES.get(model, (1.50, 7.50))
+        cost = (tin * pin + tout * pout) / 1e6
         spent += cost
-        try: return json.loads(''.join(p.get('text', '') for p in r['candidates'][0]['content']['parts'] if not p.get('thought'))), cost, time.time() - start, None
-        except (KeyError, IndexError, ValueError): return None, cost, time.time() - start, 'unreadable answer'
+        try: return parsed(answer()), cost, time.time() - start, None
+        except (KeyError, IndexError, ValueError, TypeError): return None, cost, time.time() - start, 'unreadable answer'
     return None, 0, 0, 'gave up after retries'
 
 def literal(quote, text):
@@ -146,7 +174,7 @@ def main():
             'seconds per extract': round(sum(r[2] for r in ok_ex) / max(1, len(ok_ex)))})
         errors = sorted({r[3][:120] for r in ex + ju + au + caught + true + false if r[3]})
         if errors: print(model, 'problems:', errors[:3])
-        (out / f'{model}.json').write_text(json.dumps({'extract': {i: r[0] for (i, _), r in zip(papers, ex)},
+        (out / f"{model.split('/')[-1]}.json").write_text(json.dumps({'extract': {i: r[0] for (i, _), r in zip(papers, ex)},
                                                        'audit': {i: r[0] for (i, _), r in zip(papers, au)},
                                                        'judge': [dict(p, text=None, got=r[0]) for p, r in zip(pairs, ju)]}, indent=1))
         (out / 'summary.json').write_text(json.dumps(rows, indent=1))
