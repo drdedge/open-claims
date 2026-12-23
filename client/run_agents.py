@@ -13,7 +13,8 @@ sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import openclaims
 
 AGENT = 'codex exec --skip-git-repo-check --ephemeral -m {model} -o {out} -'     # its default sandbox is read-only
-ASK = '\n\nDo this job yourself from the text above. Run nothing and open nothing. Reply with the JSON only.\n'
+ASK = ('\n\nDo this job yourself from the text above. Run nothing and open nothing. Reply with the JSON only. '
+       'Every item has every field the schema names, even when there is nothing to put in it: write "" then.\n')
 
 def command(template, model, out):
     parts = [p.format(model=model, out=out) for p in shlex.split(template)]
