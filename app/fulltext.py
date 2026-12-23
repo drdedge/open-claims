@@ -1,5 +1,6 @@
 """Full text of a paper from arXiv or Zenodo. Addresses are built from the record id, never taken from outside data."""
 import io, json, re, urllib.parse
+from .harvest import TAG
 from . import net
 
 MAX_BYTES, MAX_CHARS, MIN_CHARS = 20_000_000, 300_000, 3_000    # longer papers are cut; shorter "full text" is a failed parse
@@ -44,7 +45,7 @@ def from_elife(raw):
                 if k in x: walk(x[k])
         elif isinstance(x, str): out.append(x)
     walk(json.loads(raw).get('body') or [])
-    return tidy(re.sub(r'<[^>]+>', '', '\n\n'.join(out)))
+    return tidy(re.sub(TAG, '', '\n\n'.join(out)))
 
 def plos_article(paper_id):
     """The article's DOI if it is a PLOS one, else None."""

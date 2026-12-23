@@ -6,8 +6,10 @@ from . import db as database, net
 
 NS = {'o': 'http://www.openarchives.org/OAI/2.0/', 'a': 'http://arxiv.org/OAI/arXiv/', 'dc': 'http://purl.org/dc/elements/1.1/'}
 
+TAG = r'</?[A-Za-z][\w:.-]*(?:\s[^<>]*)?/?>|<!--.*?-->'    # a tag starts with a name, so "p <0.001 ... CRP >20" is kept
+
 def clean(s):
-    s = ' '.join(html.unescape(re.sub(r'<[^>]+>', ' ', s or '')).split())
+    s = ' '.join(html.unescape(re.sub(TAG, ' ', s or '')).split())
     return s.encode('utf-8', 'ignore').decode().replace('\x00', '')
 
 def oai(base, prefix, state, since, setspec):

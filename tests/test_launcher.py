@@ -90,3 +90,7 @@ def test_the_local_check_says_what_the_server_would_refuse():
     for bad in ({k: v for k, v in good.items() if k != 'script'}, {**good, 'note': 'x'}, {**good, 'severity': 'huge'}, {**good, 'quote': 3}):
         assert run_agents.problem({'findings': [bad]}, schema)
         with pytest.raises(store.Refused): store.check({'findings': [bad]}, schema)
+
+def test_less_than_signs_survive_cleaning():
+    from app.harvest import clean
+    assert clean('<h4>Results</h4> time to union (p <0.001); CRP >20 mg/L <i>and</i> n&lt;5') == 'Results time to union (p <0.001); CRP >20 mg/L and n<5'
