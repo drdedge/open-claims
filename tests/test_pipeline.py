@@ -88,8 +88,10 @@ def test_export_holds_no_text_and_loads_elsewhere(db, tmp_path):
     import gzip
     assert 'Theorem 1.' not in gzip.open(path, 'rt').read()
     db.execute('drop schema public cascade; create schema public'); database.migrate(db)
+    db.execute('alter sequence link_id_seq restart with 50')       # as if another saved run had got there first
     transfer.import_(db, path)
-    assert transfer.import_(db, path)['claim'] == 0
+    again = transfer.import_(db, path)
+    assert again['claim'] == again['link'] == again['link_check'] == again['claim_check'] == 0
     assert [(l['problem'], l['status']) for l in c.get('/links', headers=H).json()] == [('p1', 'accepted')]
 
 def test_same_model_cannot_confirm_and_shapes_are_checked(db):

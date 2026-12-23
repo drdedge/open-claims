@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Create the test deployment. Safe to run again.
 #   PROJECT=open-claims-xxxx BILLING=000000-000000-000000 bash deploy/gcp.sh
-# Fixed small sizes: database db-f1-micro with 10 GB that never grows, one API instance at most,
-# one worker task at a time, model spend stopped by the API at MAX_MODEL_USD a month.
-# The web address is public so the dashboard opens in a browser; every page of data needs a token.
-# If someone floods the public address the one instance could run all month, roughly 65 US dollars. To close it:
+# Fixed small sizes: database db-f1-micro with 10 GB that never grows, one API instance at most of a quarter
+# CPU and 256 MB answering one request at a time, model spend stopped by the API at MAX_MODEL_USD a month.
+#
+# Worst month, estimated from list prices in US dollars with the API busy every second (check current prices):
+#   API instance about 25, database about 14, models at most 15: about 54, under a 50 GBP limit.
+# Not covered by that: Google also charges per request (0.40 a million) and for data sent out, which no instance
+# size limits. Someone deliberately flooding the public address could add tens of dollars. Only closing it stops that:
 #   gcloud run services remove-iam-policy-binding claims-api --region=$REGION --member=allUsers --role=roles/run.invoker
 # and view the dashboard through:  gcloud run services proxy claims-api --region=$REGION
 # The budget below only sends alerts. It does not stop spending.
@@ -63,7 +66,7 @@ IMAGE="$REGION-docker.pkg.dev/$PROJECT/claims/app:$(git rev-parse --short HEAD)"
 g builds submit --tag "$IMAGE" .
 
 g run deploy $SVC --image="$IMAGE" --region=$REGION --service-account="$SA" --allow-unauthenticated \
-  --min-instances=0 --max-instances=1 --cpu=1 --memory=512Mi --concurrency=10 --timeout=60 \
+  --min-instances=0 --max-instances=1 --cpu=0.25 --memory=256Mi --concurrency=1 --execution-environment=gen1 --cpu-throttling --timeout=60 \
   --add-cloudsql-instances="$CONN" --set-secrets=DATABASE_URL=database-url:latest,AGENT_TOKENS=agent-tokens:latest,READ_TOKENS=read-tokens:latest \
   --set-env-vars=MAX_MODEL_USD=$MAX_MODEL_USD
 

@@ -39,19 +39,20 @@ and a stopped harvest carries on where it left off.
     uvicorn app.api:app
     PIPELINE_URL=http://127.0.0.1:8000 AGENT_TOKEN=some-long-secret python -m worker.worker --max-jobs 20 --max-usd 1
 
-Tests need a throwaway database, which they wipe: `TEST_DATABASE_URL=postgresql://... pytest`.
+Tests need a throwaway database, which they wipe: `TEST_DATABASE_URL=postgresql://... python -m pytest`.
 
-## The first run
-`results/chem200.json.gz` holds a run over 200 openly licensed arXiv chemistry papers (readers were Claude subagents), plus one
-paper known to settle a listed problem, as a check that a true link gets through. Load it into an empty database with
-`python -m loaders.load import results/chem200.json.gz`.
+## Saved runs
+`results/` holds two runs, read by Claude subagents: 200 openly licensed arXiv chemistry papers, and a biology set of
+preprints chosen to test whether true links get through and false ones do not. See `results/README.md`. Load both with
+`python -m loaders.load import results/chem.json.gz results/biology.json.gz`.
 
 ## Accuracy test
 `python review.py export 100 > sample.csv`, mark each row `y` or `n`, then `python review.py import sample.csv`.
 The pipeline should not report anything outside until at least 90 of 100 "solves" links are right.
 
 ## Google Cloud
-`deploy/gcp.sh` creates a small test deployment. Read its header first. Then:
+`deploy/gcp.sh` creates a small test deployment. Read its header first. `deploy/update.sh` runs it and loads the problem
+list and the saved runs, in one command. Other work:
 
     gcloud run jobs execute claims-load                                          # the problem list
     gcloud run jobs execute claims-load --args=-m,app.harvest,arxiv,--max,500    # new papers

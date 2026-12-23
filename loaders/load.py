@@ -146,6 +146,7 @@ if __name__ == '__main__':
         elif a.what == 'purge': print('texts dropped', purge(db))
         elif a.what == 'add': print([add_zenodo(db, x) for x in a.paths])
         elif a.what == 'export': print(transfer.export(db, a.paths[0]))
-        elif a.what == 'import': print(transfer.import_(db, a.paths[0]))
+        elif a.what == 'import':
+            for path in a.paths: print(path, transfer.import_(db, path))
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
         else: enqueue_extract(db, a.limit or 100, **({'shortlist': False} if a.all else {}))
