@@ -126,6 +126,17 @@ def depth(db):
             order by p.id""").fetchall():
         print('notice', r['id'], '|', r['notice'], '|', r['detector'], r['category'], r['status'], '|', r['said'], flush=True)
 
+def sample(db, limit=24):
+    """For a person checking the audits: counts, then a fixed random sample of model findings, one JSON line each."""
+    print('totals', json.dumps(db.execute("""select detector, status, severity, count(*) n, count(distinct paper_id) papers
+        from finding group by 1,2,3 order by 1,2,3""").fetchall()), flush=True)
+    for r in db.execute("""select f.id, p.url, f.detector, f.status, f.severity, f.category, left(f.quote, 300) quote,
+              left(f.explanation, 450) why, left(f.check_reason, 250) checker,
+              exists(select 1 from finding n where n.paper_id=p.id and n.category='notice') noticed
+            from finding f join paper p on p.id=f.paper_id where f.category<>'notice'
+            order by md5(f.id::text) limit %s""", (limit,)).fetchall():
+        print('sample', json.dumps(r, ensure_ascii=False), flush=True)
+
 def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None, files=None, linked=None, source=None, match=None):
     """Queue papers for full reading: audit first, facts after. Topic, licence and the budget (limit) choose them,
     newest first. Resemblance to a listed problem only raises a paper's priority; it never keeps one out."""
@@ -196,7 +207,7 @@ def purge(db):
               where j.payload->>'passage_sha256'=s.sha256 and lower(coalesce(p.licence,'')) ~ '(creativecommons|^cc[- 0])')""").rowcount
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add', 'totals', 'depth']); ap.add_argument('paths', nargs='*')
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add', 'totals', 'depth', 'sample']); ap.add_argument('paths', nargs='*')
     ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
     ap.add_argument('--topics', help='arXiv groups, comma separated'); ap.add_argument('--match', help='only papers whose title or abstract matches this pattern'); ap.add_argument('--open-only', action='store_true', help='openly licensed papers only'); a = ap.parse_args()
     with database.connect() as db:
@@ -212,4 +223,5 @@ if __name__ == '__main__':
             for path in a.paths: print(path, transfer.import_(db, path))
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
         elif a.what == 'depth': depth(db)
+        elif a.what == 'sample': sample(db, a.limit or 24)
         else: enqueue_reading(db, a.limit or 100, a.topics.split(',') if a.topics else None, open_only=a.open_only, source=a.source, match=a.match)
