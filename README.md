@@ -40,6 +40,11 @@ and a stopped harvest carries on where it left off.
 
 Tests need a throwaway database, which they wipe: `TEST_DATABASE_URL=postgresql://... pytest`.
 
+## The first run
+`results/chem200.json.gz` holds a run over 200 openly licensed arXiv chemistry papers (readers were Claude subagents), plus one
+paper known to settle a listed problem, as a check that a true link gets through. Load it into an empty database with
+`python -m loaders.load import results/chem200.json.gz`.
+
 ## Accuracy test
 `python review.py export 100 > sample.csv`, mark each row `y` or `n`, then `python review.py import sample.csv`.
 The pipeline should not report anything outside until at least 90 of 100 "solves" links are right.

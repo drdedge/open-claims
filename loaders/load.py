@@ -1,4 +1,4 @@
-"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge | export <file> | import <file>"""
+"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge | export <file> | import <file> | add <zenodo record number>"""
 import argparse, gzip, hashlib, json, pathlib, shutil, sqlite3, tempfile
 from app import db as database, net, store, transfer
 from app.match import add_problem, rebuild_df, match_claim, candidates
@@ -49,6 +49,21 @@ def load_pool(db, path, limit=0, source=None):
                     sha = add_passage(db, r['title'] + '\n\n' + text, 'full')
                     db.execute('update paper set fulltext_sha256=%s where id=%s', (sha, paper_id(r['source'], r['id'], r['doi'])))
         return n
+
+def add_zenodo(db, record):
+    """One named paper, by Zenodo record number, queued for reading at once."""
+    from app.harvest import clean as tidy_html
+    r = json.loads(net.get(f'https://zenodo.org/api/records/{int(record)}', net.Gate(db)))
+    m, doi = r['metadata'], r.get('doi') or f'10.5281/zenodo.{r["id"]}'
+    lic = (m.get('license') or {}).get('id')
+    add_paper(db, 'zenodo', str(r['id']), doi, tidy_html(m['title']), tidy_html(m.get('description')), m.get('publication_date'), lic,
+              f'https://zenodo.org/records/{r["id"]}', [])
+    pid = paper_id('zenodo', str(r['id']), doi)
+    p = db.execute('select title, passage_sha256 from paper where id=%s', (pid,)).fetchone()
+    text = full_text(pid, 'zenodo', net.Gate(db))
+    sha = add_passage(db, p['title'] + '\n\n' + text, 'full') if text else p['passage_sha256']
+    store.enqueue(db, 'extract', sha + ':extract-v2', {'paper': pid, 'passage_sha256': sha}, 1000)
+    return pid, 'full text' if text else 'abstract only'
 
 def fetch(url):
     return json.loads(net.get(url, _gate))
@@ -119,7 +134,7 @@ def purge(db):
               where j.payload->>'passage_sha256'=s.sha256 and lower(coalesce(p.licence,'')) ~ '(creativecommons|^cc[- 0])')""").rowcount
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import']); ap.add_argument('paths', nargs='*')
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add']); ap.add_argument('paths', nargs='*')
     ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
     ap.add_argument('--all', action='store_true', help='queue every paper, with no shortlist'); a = ap.parse_args()
     with database.connect() as db:
@@ -128,6 +143,7 @@ if __name__ == '__main__':
         elif a.what == 'problems': print('problems loaded', load_problems(db, a.max))
         elif a.what == 'claims': print('claims added, refused', load_claims(db, *a.paths))
         elif a.what == 'purge': print('texts dropped', purge(db))
+        elif a.what == 'add': print([add_zenodo(db, x) for x in a.paths])
         elif a.what == 'export': print(transfer.export(db, a.paths[0]))
         elif a.what == 'import': print(transfer.import_(db, a.paths[0]))
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
