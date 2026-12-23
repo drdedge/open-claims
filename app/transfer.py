@@ -2,6 +2,7 @@
 Only titles, addresses, licences, short quotes, statements and verdicts travel."""
 import gzip, json
 from psycopg.types.json import Jsonb
+from .match import terms, rebuild_df
 
 # table -> (query, conflict target). Order matters: each table only refers to earlier ones.
 TABLES = {
@@ -34,8 +35,13 @@ def import_(db, path):
                 cols = [c for c in r if c.isidentifier()]
                 if table == 'job': cols = [c for c in cols if c != 'id']
                 vals = [Jsonb(r[c]) if c == 'payload' else r[c] for c in cols]
-                added[table] += db.execute(f'insert into {table}({",".join(cols)}) values({",".join(["%s"] * len(cols))}) '
-                                           f'on conflict {key} do nothing', vals).rowcount
+                new = db.execute(f'insert into {table}({",".join(cols)}) values({",".join(["%s"] * len(cols))}) '
+                                 f'on conflict {key} do nothing', vals).rowcount
+                added[table] += new
+                if table == 'problem' and new:                  # or matching would never find it
+                    for t in terms(r['title'] + ' ' + r['text']):
+                        db.execute('insert into problem_term values(%s,%s) on conflict do nothing', (r['id'], t))
         for t in ('claim_check', 'link', 'link_check'):
             db.execute(f"select setval(pg_get_serial_sequence('{t}','id'), greatest((select max(id) from {t}), 1))")
+        rebuild_df(db)
     return added

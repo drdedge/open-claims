@@ -30,11 +30,12 @@ and a stopped harvest carries on where it left off.
 
 ## Run it locally
     pip install -r requirements.txt pytest httpx
-    export DATABASE_URL=postgresql://... AGENT_TOKENS=worker:some-long-secret
+    export DATABASE_URL=postgresql://... AGENT_TOKENS=worker:some-long-secret READ_TOKENS=viewer:another-secret
     python -m app.db
     python -m loaders.load problems
     python -m loaders.load pool pool.sqlite.gz     # SQLite table `item`: source,id,doi,title,abstract,date,licence,url,arxiv_cat,oa_topic
-    python -m loaders.load enqueue --limit 100    # fetches full papers, about 3 seconds each
+    python -m loaders.load enqueue --limit 100    # shortlisted papers, fetched in full, about 3 seconds each
+    python -m loaders.load enqueue --limit 20 --all   # every paper, no shortlist
     uvicorn app.api:app
     PIPELINE_URL=http://127.0.0.1:8000 AGENT_TOKEN=some-long-secret python -m worker.worker --max-jobs 20 --max-usd 1
 

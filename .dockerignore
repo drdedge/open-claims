@@ -2,3 +2,5 @@ __pycache__/
 *.sqlite*
 *.csv
 .env*
+work/
+job-*.md

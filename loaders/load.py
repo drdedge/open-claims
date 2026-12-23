@@ -62,7 +62,7 @@ def add_zenodo(db, record):
     p = db.execute('select title, passage_sha256 from paper where id=%s', (pid,)).fetchone()
     text = full_text(pid, 'zenodo', net.Gate(db))
     sha = add_passage(db, p['title'] + '\n\n' + text, 'full') if text else p['passage_sha256']
-    store.enqueue(db, 'extract', sha + ':extract-v2', {'paper': pid, 'passage_sha256': sha}, 1000)
+    store.enqueue(db, 'extract', sha + ':extract-v3', {'paper': pid, 'passage_sha256': sha}, 1000)
     return pid, 'full text' if text else 'abstract only'
 
 def fetch(url):
@@ -103,8 +103,8 @@ def load_claims(db, path, passages):
         if got: match_claim(db, got); ok += 1
     return ok, bad
 
-def enqueue_extract(db, limit=100, topic_prefixes=('math', 'q-bio', 'math-ph', 'nlin'), get=None, shortlist=True):
-    """Shortlist on title and abstract, then queue the full paper, newest first. shortlist=False takes every paper."""
+def enqueue_extract(db, limit=100, topic_prefixes=None, get=None, shortlist=True):
+    """Shortlist on title and abstract, then queue the full paper, newest first. shortlist=False takes every paper. topic_prefixes narrows by arXiv group."""
     gate = net.Gate(db)
     get = get or (lambda i, s: full_text(i, s, gate))
     rows = db.execute("""select p.id, p.source, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
@@ -119,7 +119,7 @@ def enqueue_extract(db, limit=100, topic_prefixes=('math', 'q-bio', 'math-ph', '
         held = r['fulltext_sha256']
         text = None if held else get(r['id'], r['source'])
         sha = held or (add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256'])
-        if store.enqueue(db, 'extract', sha + ':extract-v2', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score']):
+        if store.enqueue(db, 'extract', sha + ':extract-v3', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score']):
             n += 1; full += bool(held or text)
     print(f'{n} papers queued, {full} with full text')
     return n
@@ -147,4 +147,4 @@ if __name__ == '__main__':
         elif a.what == 'export': print(transfer.export(db, a.paths[0]))
         elif a.what == 'import': print(transfer.import_(db, a.paths[0]))
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
-        else: enqueue_extract(db, a.limit or 100, **({'shortlist': False, 'topic_prefixes': None} if a.all else {}))
+        else: enqueue_extract(db, a.limit or 100, **({'shortlist': False} if a.all else {}))

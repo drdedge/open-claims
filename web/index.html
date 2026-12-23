@@ -8,7 +8,7 @@
 @media (prefers-color-scheme:dark){:root{--bg:#161615;--card:#1f1f1d;--ink:#ecebe6;--dim:#9c9a92;--line:#33332f;--accent:#7db3ee;--bar:#5b9be0;--good:#69c08d;--warn:#d9a94a;--bad:#e8847d}}
 :root[data-theme=dark]{--bg:#161615;--card:#1f1f1d;--ink:#ecebe6;--dim:#9c9a92;--line:#33332f;--accent:#7db3ee;--bar:#5b9be0;--good:#69c08d;--warn:#d9a94a;--bad:#e8847d}
 :root[data-theme=light]{--bg:#f7f7f5;--card:#fff;--ink:#1c1c1a;--dim:#6b6a64;--line:#e3e2dc;--accent:#2563a8;--bar:#3b7dc4;--good:#2e7d4f;--warn:#9a6700;--bad:#b3403a}
-*{box-sizing:border-box}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
+*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;font:14px/1.5 system-ui,sans-serif;background:var(--bg);color:var(--ink)}
 main{max-width:1100px;margin:0 auto;padding:20px 16px 60px}h1{font-size:20px;margin:0 0 2px}h2{font-size:14px;margin:24px 0 8px}
 p.sub{margin:0 0 16px;color:var(--dim)}a{color:var(--accent)}
 nav{display:flex;gap:4px;flex-wrap:wrap;border-bottom:1px solid var(--line);margin-bottom:16px}
@@ -85,7 +85,7 @@ function searchable(v, placeholder, choices, draw) {
 const has = (q, ...texts) => !q || texts.some(t => (t || '').toLowerCase().includes(q));
 const more = (rows, n) => rows.length >= n ? [el('p', {class: 'meta'}, 'Showing the first ' + rows.length + '. Search to narrow.')] : [];
 
-const links = v => searchable(v, 'Search links', ['all', 'accepted', 'abstract_only', 'pending', 'rejected', 'not_a_result'], async (q, status) => {
+const links = v => searchable(v, 'Search links', ['accepted', 'rejected', 'pending', 'abstract_only', 'not_a_result', 'all'], async (q, status) => {
   const rows = (await get('links', {status, limit: 500})).filter(l => (status === 'all' || l.status === status) && has(q, l.statement, l.problem_title, l.paper_title));
   return [...rows.map(l => el('div', {class: 'card'},
     el('div', {}, el('span', {class: 'tag ' + l.status}, l.status), el('span', {class: 'tag'}, l.relation), el('span', {class: 'meta'}, 'read: ' + l.read)),

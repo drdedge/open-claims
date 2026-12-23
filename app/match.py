@@ -41,6 +41,8 @@ def candidates(db, text, k=3, min_score=12.0, min_shared=3, not_from='', kinds=N
         (max(n, 2), list(terms(text)), kinds, kinds, not_from, n, min_shared, max(n, 2), min(min_score, 2.5 * math.log(max(n, 2))), k)).fetchall()
 
 def match_claim(db, sha, k=2):
+    # a claim imported without its paper text cannot be judged here
+    if not db.execute("select 1 from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=%s and s.text<>''", (sha,)).fetchone(): return 0
     c = db.execute('select c.statement, c.kind, c.paper_id, p.title, p.topics from claim c join paper p on p.id=c.paper_id where c.sha256=%s', (sha,)).fetchone()
     if c['kind'] != 'result': return 0
     mathsy = any(t.split('.')[0] in ('math', 'cs', 'math-ph') for t in c['topics'])

@@ -30,6 +30,13 @@ class Gate:
         if self.db is None: self.local[provider] = time.monotonic() + seconds
         else: self.db.execute('update provider_gate set next_at=greatest(next_at, clock_timestamp() + make_interval(secs=>%s)) where provider=%s', (seconds, provider))
 
+class Redirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        u = urllib.parse.urlsplit(newurl)
+        if u.scheme != 'https' or u.hostname not in HOSTS: raise ValueError('redirected away from the provider: ' + newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+_open = urllib.request.build_opener(Redirects).open
 _default = Gate()
 
 def get(url, gate=None, tries=5):
@@ -41,7 +48,7 @@ def get(url, gate=None, tries=5):
     for attempt in range(1, tries + 1):
         gate.wait(provider)
         try:
-            raw = urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120).read(MAX_BYTES + 1)
+            raw = _open(urllib.request.Request(url, headers=UA), timeout=120).read(MAX_BYTES + 1)
             if len(raw) > MAX_BYTES: raise ValueError('response too large')
             return raw
         except urllib.error.HTTPError as e:

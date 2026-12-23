@@ -92,6 +92,18 @@ def test_export_holds_no_text_and_loads_elsewhere(db, tmp_path):
     assert transfer.import_(db, path)['claim'] == 0
     assert [(l['problem'], l['status']) for l in c.get('/links', headers=H).json()] == [('p1', 'accepted')]
 
+def test_same_model_cannot_confirm_and_shapes_are_checked(db):
+    c = TestClient(app)
+    j = c.post('/jobs/lease', json={'kinds': ['extract']}, headers=H).json()[0]
+    for bad in ({'claims': ['x']}, {'claims': [{'quote': 5, 'kind': 'result', 'settles_by': 'proof', 'statement': 's'}]}, {'claims': [], 'extra': 1}):
+        r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm', 'result': bad}, headers=H)
+        assert r.status_code == 422, bad
+    c.post(f'/jobs/{j["id"]}/fail', json={'lease_token': j['lease_token'], 'error': 'x'}, headers=H)
+    run(['extract', 'judge'], 10, 1, fake({'extract': 'm-small', 'judge': 'm-mid'}), client_call(c))
+    j = c.post('/jobs/lease', json={'kinds': ['confirm']}, headers=H).json()[0]
+    r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm-small', 'result': {'verdict': 'stated'}}, headers=H)
+    assert r.status_code == 422
+
 def test_same_model_cannot_verify(db):
     c = TestClient(app)
     run(['extract', 'judge'], 10, 1, fake({'extract': 'm-small', 'judge': 'm-mid'}), client_call(c))

@@ -5,8 +5,11 @@ S = {'type': 'string'}
 def enum(*v): return {'type': 'string', 'enum': list(v)}
 
 PROMPTS = {
- 'extract': ('extract-v2',
-   'The passage is a paper, or only its abstract. List at most 5 of its main claims that a later reader could check or build on. kind "result": the paper says it found or proved it. '
+ 'extract': ('extract-v3',
+   'The passage is a paper, or only its abstract. List at most 5 of its main claims that a later reader could check or build on. '
+   'The first must be the headline result the abstract announces; then other findings of the paper itself, not background '
+   'it cites, sanity checks or side details. open_question is only a scientific question the paper says nobody has answered, '
+   'not planned work, a missing feature or a limitation. Quote whole sentences. kind "result": the paper says it found or proved it. '
    'kind "open_question": the paper says it is not known. quote: exact characters copied from the passage. '
    'statement: one self-contained plain sentence, no stronger than the quote. It will be read with no paper beside it, so name the '
    'system, method or model; never write "these models" or "this effect". Zero claims is a valid answer.' + DATA,

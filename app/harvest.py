@@ -46,7 +46,7 @@ def zenodo(state, since, setspec):
 
 def europepmc(state, since, setspec):
     today = datetime.date.today().isoformat()
-    q = {'query': f'OPEN_ACCESS:y AND FIRST_PDATE:[{since} TO {today}]' + (f' AND ({setspec})' if setspec else ''),
+    q = {'query': f'OPEN_ACCESS:y AND HAS_ABSTRACT:y AND FIRST_PDATE:[{since} TO {today}]' + (f' AND ({setspec})' if setspec else ''),
          'format': 'json', 'resultType': 'core', 'pageSize': 100, 'cursorMark': state or '*'}
     d = json.loads((yield 'https://www.ebi.ac.uk/europepmc/webservices/rest/search?' + urllib.parse.urlencode(q)))
     items = d['resultList']['result']

@@ -4,10 +4,13 @@
 # Fixed small sizes: database db-f1-micro with 10 GB that never grows, one API instance at most,
 # one worker task at a time, model spend stopped by the API at MAX_MODEL_USD a month.
 # The web address is public so the dashboard opens in a browser; every page of data needs a token.
+# If someone floods the public address the one instance could run all month, roughly 65 US dollars. To close it:
+#   gcloud run services remove-iam-policy-binding claims-api --region=$REGION --member=allUsers --role=roles/run.invoker
+# and view the dashboard through:  gcloud run services proxy claims-api --region=$REGION
 # The budget below only sends alerts. It does not stop spending.
 set -euo pipefail
 : "${PROJECT:?}" "${BILLING:?}"
-REGION=${REGION:-europe-west2} DB=claims-db SVC=claims-api BUCKET="$PROJECT-files" BUDGET=${BUDGET:-50GBP} MAX_MODEL_USD=${MAX_MODEL_USD:-30}
+REGION=${REGION:-europe-west2} DB=claims-db SVC=claims-api BUCKET="$PROJECT-files" BUDGET=${BUDGET:-50GBP} MAX_MODEL_USD=${MAX_MODEL_USD:-15}
 cd "$(dirname "$0")/.."
 
 gcloud projects describe "$PROJECT" >/dev/null 2>&1 || gcloud projects create "$PROJECT" --name=open-claims

@@ -7,6 +7,7 @@ MODELS = {'extract': ('claude-haiku-5-5', 0.10, 0.50), 'confirm': ('claude-sonne
           'judge': ('claude-sonnet-5-6', 2.0, 10.0), 'verify': ('claude-opus-5-6', 4.0, 20.0)}
 
 def render(kind, i):
+    i = {k: v.replace('</paper', '< /paper').replace('</problem', '< /problem') for k, v in i.items()}
     parts = [f'<paper>\n{i["passage"]}\n</paper>']
     if 'claim' in i: parts.append(f'Claim: {i["claim"]}')
     if 'quote' in i: parts.append(f'Quote: {i["quote"]}')
@@ -21,9 +22,11 @@ def claude(client, kind, inputs):
     kw = dict(model=model, max_tokens=8000, system=system, messages=[{'role': 'user', 'content': render(kind, inputs)}],
               output_config={'format': {'type': 'json_schema', 'schema': schema}})
     r = client.messages.create(**kw)
+    if model.startswith('claude-haiku') and r.usage.input_tokens > 100_000: pin, pout = 0.50, 2.50
     cost = (r.usage.input_tokens * pin + r.usage.output_tokens * pout) / 1e6
     if r.stop_reason != 'end_turn': return None, r.model, cost, r.stop_reason
-    return json.loads(next(b.text for b in reversed(r.content) if b.type == 'text')), r.model, cost, None
+    try: return json.loads(next(b.text for b in reversed(r.content) if b.type == 'text')), r.model, cost, None
+    except (StopIteration, ValueError): return None, r.model, cost, 'unreadable answer'
 
 def http(path, body):
     req = urllib.request.Request(os.environ['PIPELINE_URL'].rstrip('/') + path, data=json.dumps(body).encode(),
@@ -38,17 +41,19 @@ def cloud_run_token(audience):
     return urllib.request.urlopen(req, timeout=10).read().decode()
 
 def run(kinds, max_jobs, max_usd, answer, call=http):
-    done = spent = 0
-    while done < max_jobs and spent < max_usd:
+    done = spent = errors = 0
+    while done < max_jobs and spent < max_usd and errors < 3:       # three in a row means something is broken, so stop
         jobs = call('/jobs/lease', {'kinds': kinds, 'n': 1})
         if not jobs: break
         j = jobs[0]; done += 1
         try:
             result, model, cost, stop = answer(j['kind'], j['inputs'])
+            errors = 0
             spent += cost
             if result is None: call(f'/jobs/{j["id"]}/fail', {'lease_token': j['lease_token'], 'error': f'no answer: {stop}', 'cost_usd': cost})
             else: call(f'/jobs/{j["id"]}/result', {'lease_token': j['lease_token'], 'model': model, 'result': result, 'cost_usd': cost})
         except Exception as e:
+            errors += 1
             print('job', j['id'], 'failed:', e, file=sys.stderr)
             try: call(f'/jobs/{j["id"]}/fail', {'lease_token': j['lease_token'], 'error': str(e)})
             except urllib.error.HTTPError: pass

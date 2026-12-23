@@ -2,6 +2,7 @@
 import hashlib, json, os, re, secrets
 from psycopg.types.json import Jsonb
 from .match import add_problem
+from .prompts import PROMPTS
 
 MAX_ATTEMPTS = 3
 
@@ -43,12 +44,27 @@ def heartbeat(db, job_id, token, seconds=600):
     if not r: raise Refused('lease is gone', 409)
     return r['expires_at']
 
+def check(value, schema, where='result'):
+    """The answer must have the shape that was asked for. Nothing else reaches the handlers."""
+    kind = schema['type']
+    if kind == 'object':
+        need(isinstance(value, dict), where + ' must be an object')
+        need(set(value) == set(schema['required']), f'{where} must have exactly: {", ".join(schema["required"])}')
+        for k, v in value.items(): check(v, schema['properties'][k], k)
+    elif kind == 'array':
+        need(isinstance(value, list), where + ' must be a list')
+        for v in value: check(v, schema['items'], where)
+    else:
+        need(isinstance(value, str) and '\x00' not in value and len(value) <= 4000, where + ' must be text of at most 4000 characters')
+        need('enum' not in schema or value in schema['enum'], f'{where} must be one of {schema.get("enum")}')
+
 def complete(db, job_id, token, result, model):
     """Accept one result, once, from the current lease holder."""
     with db.transaction():
         job = db.execute("select * from job where id=%s for update", (job_id,)).fetchone()
         if not job or job['status'] != 'leased' or job['lease_token'] != token: raise Refused('not your lease', 409)
         if not model: raise Refused('model is required')
+        check(result, PROMPTS[job['kind']][2])
         out = HANDLERS[job['kind']](db, job['payload'], result, model)
         db.execute("update job set status='done', result=%s, done_at=now() where id=%s", (Jsonb(result), job_id))
         event(db, job['kind'] + '_done', job_id, model=model, agent=job['leased_by'])
@@ -66,6 +82,7 @@ def need(cond, msg):
 def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
     """Store a claim only if its quote is literally in the passage. Offsets are computed here, in UTF-8 bytes."""
     need(c.get('quote') and c.get('statement'), 'empty quote or statement')
+    if len(c['quote'].split()) < 5: event(db, 'quote_rejected', paper_id, quote=c['quote'][:200], model=model); return None
     quote = c['quote']
     if quote not in text:          # PDF text breaks lines anywhere: let any run of spaces or newlines stand for another
         m = re.search(r'\s+'.join(map(re.escape, quote.split())), text) if quote.split() else None
@@ -89,7 +106,7 @@ def on_extract(db, p, result, model):
     claims = result.get('claims')
     need(isinstance(claims, list) and len(claims) <= 5, 'claims must be a list of at most 5')
     text = db.execute('select text from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['text']
-    shas = [add_claim(db, p['paper'], p['passage_sha256'], text, c, model, 'extract-v2') for c in claims]
+    shas = [add_claim(db, p['paper'], p['passage_sha256'], text, c, model, 'extract-v3') for c in claims]
     from .match import match_claim
     for sha in filter(None, shas): match_claim(db, sha)
     return {'claims': [s for s in shas if s], 'rejected': sum(s is None for s in shas)}
@@ -108,6 +125,7 @@ def on_judge(db, p, result, model):
 
 def on_confirm(db, p, result, model):
     need(result.get('verdict') in ('stated', 'not_stated', 'stated_differently'), 'bad verdict')
+    need(model != p['not_model'], 'the second reader must be a different model from the first')
     db.execute('insert into claim_check(claim_sha256,verdict,reader_model,reader_prompt) values(%s,%s,%s,%s)',
                (p['claim_sha256'], result['verdict'], model, 'confirm-v1'))
     return {}

@@ -21,7 +21,10 @@ async def main(argv):
         r = await client.call_tool(argv[0], json.loads(raw))
         if r.structured_content is not None:
             out = r.structured_content
-            print(json.dumps(out.get('result', out) if set(out) == {'result'} else out, indent=1))
+            out = out['result'] if set(out) == {'result'} else out
+            if isinstance(out, dict) and out.get('page'):          # a whole paper: too long to print
+                f = pathlib.Path(f'job-{out["job"]}.md'); f.write_text(out['page'], encoding='utf-8'); out['page'] = str(f.resolve())
+            print(json.dumps(out, indent=1))
         else: print('\n'.join(c.text for c in r.content if c.type == 'text'))
         return 1 if r.is_error else 0
 
