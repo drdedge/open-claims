@@ -69,7 +69,7 @@ g builds submit --tag "$IMAGE" .
 g run deploy $SVC --image="$IMAGE" --region=$REGION --service-account="$SA" --allow-unauthenticated \
   --min-instances=0 --max-instances=1 --cpu=0.25 --memory=256Mi --concurrency=1 --execution-environment=gen1 --cpu-throttling --timeout=60 \
   --add-cloudsql-instances="$CONN" --set-secrets=DATABASE_URL=database-url:latest,AGENT_TOKENS=agent-tokens:latest,READ_TOKENS=read-tokens:latest,CONTRIB_TOKENS=contrib-tokens:latest \
-  --set-env-vars=MAX_MODEL_USD=$MAX_MODEL_USD
+  --update-env-vars=MAX_MODEL_USD=$MAX_MODEL_USD
 
 # The loader. Run with:  gcloud run jobs execute claims-load --args=-m,loaders.load,problems
 g run jobs deploy claims-load --image="$IMAGE" --region=$REGION --service-account="$SA" --tasks=1 --max-retries=0 --task-timeout=3600 \

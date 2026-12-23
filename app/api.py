@@ -31,6 +31,13 @@ def contributor(token):
         name, _, secret = pair.partition(':')
         if secret and hmac.compare_digest(secret.encode(), token.encode()): return 'contrib:' + name
 
+def daily_limit(name):
+    """CONTRIB_DAILY_LIMITS="name:600" raises the cap for a contributor the operator trusts. Everyone else keeps the default."""
+    for pair in os.environ.get('CONTRIB_DAILY_LIMITS', '').split(','):
+        who, _, n = pair.partition(':')
+        if n.isdigit() and 'contrib:' + who == name: return int(n)
+    return CONTRIB_DAILY
+
 def worker_or_contributor(token):
     return contributor(token) or agent(token)
 
@@ -65,8 +72,8 @@ def lease(body: Lease, x_agent_token: str = Header('')):
             db.execute('select pg_advisory_xact_lock(hashtext(%s))', (name,))
             held = db.execute("""select count(*) filter (where status='leased' and expires_at>now()) holding,
                   count(*) filter (where status='done' and done_at>now()-interval '1 day') today from job where leased_by=%s""", (name,)).fetchone()
-            if held['holding'] >= CONTRIB_OPEN or held['today'] >= CONTRIB_DAILY:
-                raise HTTPException(429, 'contributor limit: 3 jobs held at once, 200 finished a day')
+            if held['holding'] >= CONTRIB_OPEN or held['today'] >= daily_limit(name):
+                raise HTTPException(429, f'contributor limit: {CONTRIB_OPEN} jobs held at once, {daily_limit(name)} finished a day')
         jobs = store.lease(db, name, body.kinds, 1 if outsider else body.n, body.seconds, open_only=outsider, model=body.model, second_only=body.second_only)
         return [{**j, 'not_model': j['payload'].get('not_model'), 'inputs': store.inputs(db, j),
                  'instructions': PROMPTS[j['kind']][1], 'schema': PROMPTS[j['kind']][2]} for j in jobs]

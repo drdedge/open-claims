@@ -82,4 +82,4 @@ the model you used, and how long it took.
 ---
 
 Limits on a contributor token: audit, extract and disprove only, openly licensed papers only, 3 jobs at once,
-200 a day. The person running the server can revoke it at any time.
+200 a day unless the operator raises it for you. The person running the server can revoke it at any time.

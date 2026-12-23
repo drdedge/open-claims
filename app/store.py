@@ -35,15 +35,16 @@ def lease(db, agent, kinds, n=1, seconds=600, open_only=False, model='', second_
               and attempts>=%s returning kind, payload->>'paper' paper""", (MAX_ATTEMPTS,)).fetchall()
         for d in dead:
             if d['kind'] in ('audit', 'extract'): set_state(db, d['paper'], 'failed', f"{d['kind']}: lease expired too often")
+        check_turn = db.execute("select count(*) n from event where kind='leased' and data->>'agent'=%s", (agent,)).fetchone()['n'] % 2 == 1
         got = db.execute("""update job set status='leased', lease_token=%s, leased_by=%s, attempts=attempts+1,
               expires_at=now()+make_interval(secs=>%s)
             where id in (select id from job where kind=any(%s) and (status='queued' or (status='leased' and expires_at<now()))
                          and (not %s or payload->>'paper' in (select id from paper where lower(coalesce(licence,'')) ~ %s))
                          and (kind<>'disprove' or (payload->>'finding_id' in (select id::text from finding where status='unconfirmed'
-                                  and (payload->>'independent' is null or detector<>all(%s)))
+                                  and (case when payload->>'independent' is null then detector<>%s else detector<>all(%s) end))
                               and (not %s or payload->>'independent' is not null)))
-                         order by priority desc, (kind='disprove' and payload->>'finding_id' in (select id::text from finding where detector=%s)), id for update skip locked limit %s)
-            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, kinds, open_only, OPEN_LICENCE, own, second_only, model, n)).fetchall()
+                         order by (kind='disprove') = %s desc, priority desc, id for update skip locked limit %s)
+            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, kinds, open_only, OPEN_LICENCE, model, own, second_only, check_turn, n)).fetchall()
         for j in got: event(db, 'leased', j['id'], agent=agent, model=model)
         return got
 

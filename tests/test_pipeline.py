@@ -243,3 +243,8 @@ def test_a_problem_the_paper_names_is_matched_even_without_topics(db):
     assert match.named(db, 'We prove the conjecture on OEIS A121065.') == ['oeis-a121065']
     assert match.named(db, 'See https://lefttosolve.com/p/oeis-a121065.') == ['oeis-a121065']
     assert match.named(db, 'Nothing is named here, 1234567 included.') == []
+
+def test_daily_limit_is_raised_only_for_the_named_contributor(monkeypatch):
+    from app import api
+    monkeypatch.setenv('CONTRIB_DAILY_LIMITS', 'x:600')
+    assert api.daily_limit('contrib:x') == 600 and api.daily_limit('contrib:y') == 200
