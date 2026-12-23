@@ -54,7 +54,7 @@ def candidates(db, text, k=3, min_score=12.0, min_shared=3, not_from='', kinds=N
         order by score desc, t.problem_id limit %s""",
         (max(n, 2), list(terms(text)), kinds, kinds, not_from, n, min_shared, max(n, 2), min(min_score, 2.5 * math.log(max(n, 2))), k)).fetchall()
 
-NAMED = re.compile(r'lefttosolve\.com/(?:biology/)?p/([A-Za-z0-9._-]+[A-Za-z0-9])|\b(oeis[- ]a\d{6}|A\d{6}|mo-\d+)\b', re.I)
+NAMED = re.compile(r'lefttosolve\.com/(?:biology/|cs/)?p/([A-Za-z0-9._-]+[A-Za-z0-9])|\b(oeis[- ]a\d{6}|A\d{6}|mo-\d+)\b', re.I)
 
 def named(db, text, limit=5):
     """Problems the paper itself names, by their address or their OEIS or MathOverflow number. Claimed and solved
