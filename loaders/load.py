@@ -152,7 +152,8 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
           order by p.date desc nulls last limit %s""",
           (not topic_prefixes, list(topic_prefixes or []), open_only, store.OPEN_LICENCE, source, source, match, match, limit)).fetchall()
     full = 0
-    for r in rows:
+    for n, r in enumerate(rows, 1):
+        print(f'{n} of {len(rows)}: {r["id"]}', flush=True)
         found = candidates(db, r['text'], k=1)
         store.set_state(db, r['id'], 'chosen')
         held = r['fulltext_sha256']

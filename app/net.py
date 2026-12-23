@@ -48,6 +48,17 @@ class Redirects(urllib.request.HTTPRedirectHandler):
 _open = urllib.request.build_opener(Redirects).open
 _default = Gate()
 
+def read(response, seconds):
+    """The body, giving up after `seconds` in all. A socket timeout alone never ends a download that only trickles."""
+    end, parts, size = time.monotonic() + seconds, [], 0
+    take = getattr(response, 'read1', response.read)      # read1 returns what has arrived instead of waiting for a full block
+    while size <= MAX_BYTES:
+        if time.monotonic() > end: raise TimeoutError('download took too long')
+        part = take(65536)
+        if not part: break
+        parts.append(part); size += len(part)
+    return b''.join(parts)
+
 def get(url, gate=None, tries=5, timeout=120):
     """GET a provider address. Only the listed hosts over HTTPS, so data from outside cannot point us elsewhere."""
     gate = gate or _default
@@ -57,7 +68,7 @@ def get(url, gate=None, tries=5, timeout=120):
     for attempt in range(1, tries + 1):
         gate.wait(provider)
         try:
-            raw = _open(urllib.request.Request(url, headers=UA), timeout=timeout).read(MAX_BYTES + 1)
+            raw = read(_open(urllib.request.Request(url, headers=UA), timeout=timeout), timeout)
             if len(raw) > MAX_BYTES: raise ValueError('response too large')
             return raw
         except urllib.error.HTTPError as e:
