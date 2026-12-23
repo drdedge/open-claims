@@ -4,6 +4,7 @@ from psycopg.types.json import Jsonb
 from .match import add_problem
 from .prompts import PROMPTS
 from .audit import scan, family
+from .datasets import describe
 
 MAX_ATTEMPTS = 3
 
@@ -114,8 +115,9 @@ def on_audit(db, p, result, model):
         add_finding(db, p['paper'], p['passage_sha256'], locate(quote, text) if quote else None, category, severity, explanation, 'science-audit')
     level = db.execute('select level from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['level']
     ran('text_scanners', 'ran'); ran('model_reading', f'ran on {level} ({model})')
-    for name in ('source_data_files', 'figures', 'code_and_data'): ran(name, 'not run')
-    for f in db.execute("select id from finding where paper_id=%s and status='unconfirmed'", (p['paper'],)).fetchall():
+    for name in ('source_data_files', 'figures', 'code_and_data'):      # keep what the loader found about the files
+        db.execute("insert into audit_run(paper_id,check_name,outcome) values(%s,%s,'not run') on conflict do nothing", (p['paper'], name))
+    for f in db.execute("select id from finding where paper_id=%s and status='unconfirmed' and detector<>'science-audit-files'", (p['paper'],)).fetchall():
         enqueue(db, 'disprove', str(f['id']), {**p, 'finding_id': f['id']}, 1)
     job = db.execute("select priority from job where kind='audit' and payload->>'paper'=%s", (p['paper'],)).fetchone()
     enqueue(db, 'extract', p['passage_sha256'] + ':extract-v3', p, job['priority'] if job else 0)      # facts come after the audit
@@ -191,11 +193,14 @@ def inputs(db, job):
     """What the agent is shown. A confirm reader never sees the first reader's reasoning."""
     k, p = job['kind'], job['payload']
     one = lambda q, *a: db.execute(q, a).fetchone()
+    def linked():
+        found = db.execute('select * from dataset where paper_id=%s order by url', (p['paper'],)).fetchall()
+        return {'files': describe(found)} if found else {}
     if k in ('audit', 'extract'):
-        return {'passage': one('select text from passage where sha256=%s', p['passage_sha256'])['text']}
+        return {'passage': one('select text from passage where sha256=%s', p['passage_sha256'])['text'], **(linked() if k == 'audit' else {})}
     if k == 'disprove':
         f = one('select f.quote, f.explanation, s.text from finding f join passage s on s.sha256=f.passage_sha256 where f.id=%s', p['finding_id'])
-        return {'passage': f['text'], 'quote': f['quote'], 'finding': f['explanation']}
+        return {'passage': f['text'], 'quote': f['quote'], 'finding': f['explanation'], **linked()}
     if k == 'confirm':
         r = one('select c.statement, s.text from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=%s', p['claim_sha256'])
         return {'passage': r['text'], 'claim': r['statement']}

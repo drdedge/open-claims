@@ -10,8 +10,10 @@ Agents never touch the database. They lease a job over HTTP, answer it, and send
 0. **choose**: topic, licence and budget decide which papers are fetched in full. A likely match with a listed problem only raises priority.
 1a. **audit**: every paper is checked before anything is taken from it. Published corrections and retractions (Europe PMC), free text checks from
    [science-audit](https://github.com/marcusbuffett/science-audit) (MIT), and a model reading for concrete problems. A finding stays `unconfirmed`
-   until a model from another company has tried to disprove it (job `disprove`). Source-data, figure and code checks are **not built yet**, and
-   each paper records that they did not run. Unconfirmed findings are not on the dashboard or in `results/`.
+   until a model from another company has tried to disprove it (job `disprove`). For Europe PMC papers the supplementary spreadsheets are fetched and run through the same project's source-data scanners.
+   Data and code the paper links to (Zenodo, Figshare, GitHub) are fetched within a size cap, their version and licence recorded,
+   and described to the audit reader beside the paper. **Nothing from them is run.** Figure checks and re-running code are
+   **not built yet**. Every paper records which checks ran. Unconfirmed findings are not on the dashboard or in `results/`.
 1. **extract**: up to five claims from the paper. A claim is refused unless its quote is literally in the text.
 2. **match**: code, not a model. Shared rare words between a claim and the problem list.
 3. **judge**: does the claim solve, disprove, partly answer or only mention the problem?

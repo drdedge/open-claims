@@ -1,6 +1,6 @@
 """load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge | export <file> | import <file> | add <zenodo record number>"""
-import argparse, gzip, hashlib, json, pathlib, shutil, sqlite3, tempfile
-from app import audit, db as database, net, store, transfer
+import argparse, gzip, hashlib, json, pathlib, re, shutil, sqlite3, tempfile
+from app import audit, datasets, db as database, net, source_data, store, transfer
 from app.match import add_problem, rebuild_df, match_claim, candidates
 from app.fulltext import full_text
 
@@ -62,7 +62,7 @@ def add_zenodo(db, record):
     p = db.execute('select title, passage_sha256 from paper where id=%s', (pid,)).fetchone()
     text = full_text(pid, 'zenodo', net.Gate(db))
     sha = add_passage(db, p['title'] + '\n\n' + text, 'full') if text else p['passage_sha256']
-    store.enqueue(db, 'audit', sha + ':audit-v1', {'paper': pid, 'passage_sha256': sha}, 1000)
+    store.enqueue(db, 'audit', sha + ':audit-v2', {'paper': pid, 'passage_sha256': sha}, 1000)
     return pid, 'full text' if text else 'abstract only'
 
 def fetch(url):
@@ -103,13 +103,15 @@ def load_claims(db, path, passages):
         if got: match_claim(db, got); ok += 1
     return ok, bad
 
-def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None):
+def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None, files=None, linked=None):
     """Queue papers for full reading: audit first, facts after. Topic, licence and the budget (limit) choose them,
     newest first. Resemblance to a listed problem only raises a paper's priority; it never keeps one out."""
     gate = net.Gate(db)
     get = get or (lambda i, s: full_text(i, s, gate))
     check = check or (lambda doi: audit.notices(doi, gate))
-    rows = db.execute("""select p.id, p.doi, p.source, p.url, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
+    files = files or (lambda url, keep: source_data.check(url, gate, keep))
+    linked = linked or (lambda text, keep: datasets.fetch(text, gate, keep))
+    rows = db.execute("""select p.id, p.doi, p.licence, p.source, p.url, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
           where (%s or exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s)))
           and (not %s or lower(coalesce(p.licence,'')) ~ %s)
           and not exists(select 1 from job j where j.kind in ('audit','extract') and j.payload->>'paper'=p.id)
@@ -122,11 +124,27 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
         # a Europe PMC paper is known by its DOI, and its full text by the PMC number in its address
         text = None if held else get(r['url'] if r['source'] == 'europepmc' else r['id'], r['source'])
         sha = held or (add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256'])
-        store.enqueue(db, 'audit', sha + ':audit-v1', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score'] if found else 0)
+        store.enqueue(db, 'audit', sha + ':audit-v2', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score'] if found else 0)
         full += bool(held or text)
         listed = check(r['doi'])          # a published correction or retraction is a fact, so it needs no second opinion
         db.execute("""insert into audit_run(paper_id,check_name,outcome) values(%s,'corrections',%s) on conflict do nothing""",
                    (r['id'], 'not checked' if listed is None else f'{len(listed)} listed by Europe PMC'))
+        may_keep = bool(re.search(store.OPEN_LICENCE, (r['licence'] or '').lower()))
+        outcome, hits = files(r['url'] if r['source'] == 'europepmc' else '', may_keep)
+        found_links = linked(db.execute('select text from passage where sha256=%s', (sha,)).fetchone()['text'], may_keep)
+        for d in found_links:
+            db.execute('insert into dataset(paper_id,url,version,licence,bytes,status,inventory) values(%s,%s,%s,%s,%s,%s,%s) on conflict do nothing',
+                       (r['id'], d['url'], d['version'], d['licence'], d['bytes'], d['status'], d['inventory'].replace('\x00', '')))
+            hits = hits + d['hits']
+        db.execute("""insert into audit_run(paper_id,check_name,outcome) values(%s,'code_and_data',%s) on conflict do nothing""",
+                   (r['id'], 'no data or code link found in the text' if not found_links else
+                             f"{sum(d['status'] == 'read' for d in found_links)} of {len(found_links)} links read, none run"))
+        db.execute("""insert into audit_run(paper_id,check_name,outcome) values(%s,'source_data_files',%s)
+              on conflict(paper_id,check_name) do update set outcome=excluded.outcome""", (r['id'], outcome))
+        for h in hits:
+            detail = json.dumps({k: v for k, v in h.items() if k not in ('rule', 'module')}, default=str)[:700]
+            store.add_finding(db, r['id'], sha, None, f"{h['rule']}: {h.get('asset', '')}"[:120], 'medium',
+                              f"Automatic spreadsheet check, not yet reproduced. {detail}", 'science-audit-files')
         for n in listed or []:
             db.execute("""insert into finding(paper_id,passage_sha256,category,severity,explanation,detector,status)
                   values(%s,%s,'notice',%s,%s,'europepmc','confirmed') on conflict do nothing""",

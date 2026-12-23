@@ -62,3 +62,22 @@ def test_mcp_tools_listed():
     async def names():
         async with Client(server.mcp) as client: return {t.name for t in (await client.list_tools()).tools}
     assert asyncio.run(names()) == {'stats', 'search_links', 'search_claims', 'search_problems', 'lease_job', 'submit_result', 'fail_job'}
+
+def test_spreadsheets_are_unpacked_safely_and_scanned(tmp_path):
+    import io, zipfile, openpyxl
+    from app import source_data
+    wb = openpyxl.Workbook()
+    for i in range(40): wb.active.append([i * 1.2345 + 0.5, i * 1.2345 + 0.5])
+    b, z = io.BytesIO(), io.BytesIO(); wb.save(b)
+    with zipfile.ZipFile(z, 'w') as f: f.writestr('../../evil name.xlsx', b.getvalue()); f.writestr('a.exe', b'x')
+    names, out = source_data.unpack(z.getvalue(), tmp_path)
+    assert len(names) == 2
+    seen = source_data.examine(out)
+    assert not seen.get('failed') and seen['previews']
+    assert [p.parent for p in out] == [tmp_path] and out[0].suffix == '.xlsx'
+    assert source_data.check('https://arxiv.org/abs/1')[0].startswith('not run')
+
+def test_data_and_code_links_are_found_nearest_the_availability_statement_first():
+    from app import datasets
+    text = 'We used github.com/some/tool.git. ' + 'x ' * 500 + 'Data availability: https://zenodo.org/records/1234567 and 10.6084/m9.figshare.7654321.v2.'
+    assert datasets.links(text) == [('zenodo', '1234567'), ('figshare', '7654321'), ('github', 'some/tool')]

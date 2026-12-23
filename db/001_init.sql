@@ -53,6 +53,10 @@ create table if not exists finding(           -- what an audit noticed; a lead, 
 create table if not exists audit_run(         -- which checks ran: "no findings" is not the same as a sound paper
   paper_id text not null references paper(id), check_name text not null, outcome text not null,
   created_at timestamptz not null default now(), primary key(paper_id, check_name));
+create table if not exists dataset(           -- data or code a paper points to; described, never run
+  paper_id text not null references paper(id), url text not null, version text not null default '', licence text not null default '',
+  bytes bigint not null default 0, status text not null, inventory text not null default '',
+  created_at timestamptz not null default now(), primary key(paper_id, url));
 create table if not exists provider_gate(provider text primary key, next_at timestamptz not null);
 create table if not exists harvest_state(key text primary key, token text, done boolean not null default false);
 create table if not exists spend(month text primary key, usd double precision not null default 0);

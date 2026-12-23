@@ -4,9 +4,11 @@ import time, urllib.error, urllib.parse, urllib.request
 
 UA = {'User-Agent': 'open-claims/0.1 (+https://github.com/drdedge/open-claims)'}
 # Seconds between requests. arXiv: 1 per 3 s, one connection. Zenodo guests: 60 a minute and 2000 an hour.
-INTERVAL = {'arxiv': 3.0, 'zenodo': 2.0, 'europepmc': 1.0, 'biorxiv': 1.0, 'lefttosolve': 1.0}
+INTERVAL = {'arxiv': 3.0, 'zenodo': 2.0, 'europepmc': 1.0, 'biorxiv': 1.0, 'lefttosolve': 1.0, 'figshare': 2.0, 'github': 3.0}
 HOSTS = {'export.arxiv.org': 'arxiv', 'arxiv.org': 'arxiv', 'oaipmh.arxiv.org': 'arxiv', 'zenodo.org': 'zenodo',
-         'www.ebi.ac.uk': 'europepmc', 'api.biorxiv.org': 'biorxiv', 'lefttosolve.com': 'lefttosolve'}
+         'www.ebi.ac.uk': 'europepmc', 'api.biorxiv.org': 'biorxiv', 'lefttosolve.com': 'lefttosolve',
+         'api.figshare.com': 'figshare', 'ndownloader.figshare.com': 'figshare', 's3-eu-west-1.amazonaws.com': 'figshare',
+         'api.github.com': 'github', 'codeload.github.com': 'github'}
 MAX_BYTES, MAX_WAIT = 40_000_000, 900
 
 class Gate:
@@ -39,7 +41,7 @@ class Redirects(urllib.request.HTTPRedirectHandler):
 _open = urllib.request.build_opener(Redirects).open
 _default = Gate()
 
-def get(url, gate=None, tries=5):
+def get(url, gate=None, tries=5, timeout=120):
     """GET a provider address. Only the listed hosts over HTTPS, so data from outside cannot point us elsewhere."""
     gate = gate or _default
     u = urllib.parse.urlsplit(url)
@@ -48,7 +50,7 @@ def get(url, gate=None, tries=5):
     for attempt in range(1, tries + 1):
         gate.wait(provider)
         try:
-            raw = _open(urllib.request.Request(url, headers=UA), timeout=120).read(MAX_BYTES + 1)
+            raw = _open(urllib.request.Request(url, headers=UA), timeout=timeout).read(MAX_BYTES + 1)
             if len(raw) > MAX_BYTES: raise ValueError('response too large')
             return raw
         except urllib.error.HTTPError as e:

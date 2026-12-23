@@ -56,7 +56,7 @@ done
 g storage buckets describe "gs://$BUCKET" >/dev/null 2>&1 ||
   g storage buckets create "gs://$BUCKET" --location=$REGION --uniform-bucket-level-access --public-access-prevention
 
-g storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAccount:$SA" --role=roles/storage.objectViewer >/dev/null
+g storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAccount:$SA" --role=roles/storage.objectUser >/dev/null
 
 g artifacts repositories describe claims --location=$REGION >/dev/null 2>&1 ||
   g artifacts repositories create claims --repository-format=docker --location=$REGION
@@ -74,7 +74,7 @@ g run deploy $SVC --image="$IMAGE" --region=$REGION --service-account="$SA" --al
 # The loader. Run with:  gcloud run jobs execute claims-load --args=-m,loaders.load,problems
 g run jobs deploy claims-load --image="$IMAGE" --region=$REGION --service-account="$SA" --tasks=1 --max-retries=0 --task-timeout=3600 \
   --cpu=1 --memory=1Gi --set-cloudsql-instances="$CONN" --set-secrets=DATABASE_URL=database-url:latest \
-  --add-volume=name=files,type=cloud-storage,bucket="$BUCKET" --add-volume-mount=volume=files,mount-path=/files \
+  --add-volume=name=files,type=cloud-storage,bucket="$BUCKET" --add-volume-mount=volume=files,mount-path=/files --set-env-vars=FILES_DIR=/files \
   --command=python --args=-m,loaders.load,problems
 URL=$(g run services describe $SVC --region=$REGION --format='value(status.url)')
 

@@ -7,10 +7,11 @@ MODELS = {'audit': ('claude-sonnet-5-6', 2.0, 10.0), 'disprove': ('claude-opus-5
           'judge': ('claude-sonnet-5-6', 2.0, 10.0), 'verify': ('claude-opus-5-6', 4.0, 20.0)}
 
 def render(kind, i):
-    i = {k: v.replace('</paper', '< /paper').replace('</problem', '< /problem') for k, v in i.items()}
+    i = {k: v.replace('</paper', '< /paper').replace('</problem', '< /problem').replace('</files', '< /files') for k, v in i.items()}
     parts = [f'<paper>\n{i["passage"]}\n</paper>']
     if 'claim' in i: parts.append(f'Claim: {i["claim"]}')
     if 'quote' in i: parts.append(f'Quote: {i["quote"]}')
+    if 'files' in i: parts.append(f'<files>\n{i["files"]}\n</files>')
     if 'finding' in i: parts.append(f'Finding: {i["finding"]}')
     if 'problem' in i: parts.append(f'<problem>\n{i["problem_title"]}\n\n{i["problem"]}\n</problem>')
     if 'relation' in i: parts.append(f'Relation given: {i["relation"]}')

@@ -30,7 +30,7 @@ def db(tmp_path):
         assert load.load_pool(c, str(tmp_path / 'pool.sqlite')) == 1
         assert load.load_pool(c, str(tmp_path / 'pool.sqlite')) == 0      # safe to repeat
         full = ABSTRACT + '\n\nTheorem 1. ' + ABSTRACT
-        assert load.enqueue_reading(c, check=lambda doi: None, get=lambda i, s: full) == 1 and load.enqueue_reading(c, check=lambda doi: None, get=lambda i, s: full) == 0
+        assert load.enqueue_reading(c, check=lambda doi: None, files=lambda u, k: ('not run', []), linked=lambda t, k: [], get=lambda i, s: full) == 1 and load.enqueue_reading(c, check=lambda doi: None, files=lambda u, k: ('not run', []), linked=lambda t, k: [], get=lambda i, s: full) == 0
         run(['audit'], 1, 1, lambda k, i: ({'findings': []}, 'm-audit', 0, None), client_call(TestClient(app)))
         yield c
 
@@ -155,7 +155,7 @@ def test_auth_and_bad_result(db):
 def test_audit_comes_first_and_its_findings_reach_claims(db):
     c = TestClient(app)
     db.execute("delete from job; delete from finding")
-    load.enqueue_reading(db, check=lambda doi: None, get=lambda i, s: ABSTRACT + '\n\nAs an AI language model, I cannot verify this. ' + ABSTRACT)
+    load.enqueue_reading(db, check=lambda doi: None, files=lambda u, k: ('not run', []), linked=lambda t, k: [], get=lambda i, s: ABSTRACT + '\n\nAs an AI language model, I cannot verify this. ' + ABSTRACT)
     assert [r['kind'] for r in db.execute('select kind from job')] == ['audit']
     found = {'findings': [{'quote': 'every ell-graph is a suppressor of selection', 'category': 'overclaim', 'severity': 'high', 'explanation': 'too wide'},
                           {'quote': 'words that are not in the paper at all', 'category': 'other', 'severity': 'low', 'explanation': 'x'}]}
