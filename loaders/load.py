@@ -126,7 +126,7 @@ def depth(db):
             order by p.id""").fetchall():
         print('notice', r['id'], '|', r['notice'], '|', r['detector'], r['category'], r['status'], '|', r['said'], flush=True)
 
-def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None, files=None, linked=None, source=None):
+def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None, files=None, linked=None, source=None, match=None):
     """Queue papers for full reading: audit first, facts after. Topic, licence and the budget (limit) choose them,
     newest first. Resemblance to a listed problem only raises a paper's priority; it never keeps one out."""
     gate = net.Gate(db)
@@ -136,10 +136,10 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
     linked = linked or (lambda text, keep: datasets.fetch(text, gate, keep))
     rows = db.execute("""select p.id, p.doi, p.licence, p.source, p.url, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
           where (%s or exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s)))
-          and (not %s or lower(coalesce(p.licence,'')) ~ %s) and (%s::text is null or p.source=%s)
+          and (not %s or lower(coalesce(p.licence,'')) ~ %s) and (%s::text is null or p.source=%s) and (%s::text is null or s.text ~* %s)
           and not exists(select 1 from job j where j.kind in ('audit','extract') and j.payload->>'paper'=p.id)
           order by p.date desc nulls last limit %s""",
-          (not topic_prefixes, list(topic_prefixes or []), open_only, store.OPEN_LICENCE, source, source, limit)).fetchall()
+          (not topic_prefixes, list(topic_prefixes or []), open_only, store.OPEN_LICENCE, source, source, match, match, limit)).fetchall()
     full = 0
     for r in rows:
         found = candidates(db, r['text'], k=1)
@@ -198,7 +198,7 @@ def purge(db):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add', 'totals', 'depth']); ap.add_argument('paths', nargs='*')
     ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
-    ap.add_argument('--topics', help='arXiv groups, comma separated'); ap.add_argument('--open-only', action='store_true', help='openly licensed papers only'); a = ap.parse_args()
+    ap.add_argument('--topics', help='arXiv groups, comma separated'); ap.add_argument('--match', help='only papers whose title or abstract matches this pattern'); ap.add_argument('--open-only', action='store_true', help='openly licensed papers only'); a = ap.parse_args()
     with database.connect() as db:
         database.migrate(db)
         if a.what == 'pool': print('papers added', load_pool(db, a.paths[0], a.limit, a.source))
@@ -212,4 +212,4 @@ if __name__ == '__main__':
             for path in a.paths: print(path, transfer.import_(db, path))
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
         elif a.what == 'depth': depth(db)
-        else: enqueue_reading(db, a.limit or 100, a.topics.split(',') if a.topics else None, open_only=a.open_only, source=a.source)
+        else: enqueue_reading(db, a.limit or 100, a.topics.split(',') if a.topics else None, open_only=a.open_only, source=a.source, match=a.match)
