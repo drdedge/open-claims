@@ -57,6 +57,21 @@ create table if not exists dataset(           -- data or code a paper points to;
   paper_id text not null references paper(id), url text not null, version text not null default '', licence text not null default '',
   bytes bigint not null default 0, status text not null, inventory text not null default '',
   created_at timestamptz not null default now(), primary key(paper_id, url));
+-- where each paper is in the stream, and when it got there
+alter table paper add column if not exists state text not null default 'collected';
+alter table paper add column if not exists state_reason text not null default '';
+alter table paper add column if not exists state_at timestamptz not null default now();
+create table if not exists paper_state(paper_id text not null references paper(id) on delete cascade, state text not null,
+  at timestamptz not null default now());
+create or replace function note_state() returns trigger language plpgsql as $$
+begin
+  if tg_op = 'INSERT' or new.state is distinct from old.state then insert into paper_state values(new.id, new.state); end if;
+  return null;
+end $$;
+drop trigger if exists paper_state_note on paper;
+create trigger paper_state_note after insert or update of state on paper for each row execute function note_state();
+create table if not exists source_total(      -- how much the source itself holds, and when that was read
+  source text primary key, total bigint not null, as_of date not null, note text not null default '');
 create table if not exists provider_gate(provider text primary key, next_at timestamptz not null);
 create table if not exists harvest_state(key text primary key, token text, done boolean not null default false);
 create table if not exists spend(month text primary key, usd double precision not null default 0);

@@ -25,6 +25,20 @@ def add_problem(db, pid, kind, title, text, fields, url, solved):
         with db.cursor() as cur:
             cur.executemany('insert into problem_term values(%s,%s)', [(pid, t) for t in terms(title + ' ' + text)])
 
+def add_problems(db, rows):
+    """add_problem for many at once: (id, kind, title, text, fields, url, solved). Copies, so minutes become seconds."""
+    rows = list({r[0]: (r[0], r[1], clean(r[2]), clean(r[3]), *r[4:]) for r in rows}.values())
+    with db.transaction(), db.cursor() as cur:
+        cur.execute('create temp table incoming (like problem including defaults) on commit drop')
+        with cur.copy('copy incoming(id,kind,title,text,fields,url,solved) from stdin') as out:
+            for r in rows: out.write_row(r)
+        cur.execute("""insert into problem(id,kind,title,text,fields,url,solved) select id,kind,title,text,fields,url,solved from incoming
+              on conflict(id) do update set title=excluded.title,text=excluded.text,solved=excluded.solved,loaded_at=now()""")
+        cur.execute('delete from problem_term where problem_id in (select id from incoming)')
+        with cur.copy('copy problem_term from stdin') as out:
+            for r in rows:
+                for t in terms(r[2] + ' ' + r[3]): out.write_row((r[0], t))
+
 def rebuild_df(db):
     db.execute('truncate term_df')
     db.execute('insert into term_df select term, count(*) from problem_term group by term')

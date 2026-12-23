@@ -77,9 +77,26 @@ def complete(db, job_id, token, result, model):
 
 def fail(db, job_id, token, error):
     r = db.execute("""update job set status=case when attempts>=%s then 'failed' else 'queued' end, error=%s, lease_token=null
-          where id=%s and lease_token=%s and status='leased' returning status""", (MAX_ATTEMPTS, error[:500], job_id, token)).fetchone()
+          where id=%s and lease_token=%s and status='leased' returning status, kind, payload->>'paper' paper""",
+          (MAX_ATTEMPTS, error[:500], job_id, token)).fetchone()
     if not r: raise Refused('not your lease', 409)
+    if r['status'] == 'failed' and r['kind'] in ('audit', 'extract'): set_state(db, r['paper'], 'failed', f"{r['kind']}: {error}")
     return r['status']
+
+STATES = ('collected', 'chosen', 'files_fetched', 'audited', 'extracted', 'linked')
+
+def set_state(db, paper_id, state, reason=''):
+    """Forward only, except that "failed" can follow anything and a later success clears it."""
+    db.execute("""update paper set state=%s, state_reason=%s, state_at=now() where id=%s and state<>%s
+          and (%s='failed' or state='failed' or coalesce(array_position(%s, state),0) < array_position(%s, %s))""",
+          (state, reason[:300], paper_id, state, state, list(STATES), list(STATES), state))
+
+def catch_up_states(db):
+    """For papers that arrived already read, such as an imported run."""
+    for state, where in (('extracted', 'select paper_id from claim'),
+            ('linked', "select c.paper_id from claim c join link l on l.claim_sha256=c.sha256 where l.relation in ('solves','disproves','weaker')")):
+        db.execute(f"""update paper set state=%s, state_at=now() where id in ({where})
+              and coalesce(array_position(%s, state),0) < array_position(%s, %s)""", (state, list(STATES), list(STATES), state))
 
 def need(cond, msg):
     if not cond: raise Refused(msg)
@@ -120,6 +137,7 @@ def on_audit(db, p, result, model):
     for f in db.execute("select id from finding where paper_id=%s and status='unconfirmed' and detector<>'science-audit-files'", (p['paper'],)).fetchall():
         enqueue(db, 'disprove', str(f['id']), {**p, 'finding_id': f['id']}, 1)
     job = db.execute("select priority from job where kind='audit' and payload->>'paper'=%s", (p['paper'],)).fetchone()
+    set_state(db, p['paper'], 'audited')
     enqueue(db, 'extract', p['passage_sha256'] + ':extract-v3', p, job['priority'] if job else 0)      # facts come after the audit
     return {'findings': len(found) - rejected, 'rejected': rejected}
 
@@ -149,6 +167,7 @@ def on_extract(db, p, result, model):
     shas = [add_claim(db, p['paper'], p['passage_sha256'], text, c, model, 'extract-v3') for c in claims]
     from .match import match_claim
     for sha in filter(None, shas): match_claim(db, sha)
+    set_state(db, p['paper'], 'extracted')
     return {'claims': [s for s in shas if s], 'rejected': sum(s is None for s in shas)}
 
 def on_judge(db, p, result, model):
@@ -158,6 +177,7 @@ def on_judge(db, p, result, model):
           on conflict(claim_sha256,problem_id) do nothing returning id""",
           (p['claim_sha256'], p['problem_id'], rel, str(result.get('reason', ''))[:2000], model, p['score'])).fetchone()
     if r and rel in ('solves', 'disproves', 'weaker'):
+        set_state(db, db.execute('select paper_id from claim where sha256=%s', (p['claim_sha256'],)).fetchone()['paper_id'], 'linked')
         reader = db.execute('select reader_model from claim where sha256=%s', (p['claim_sha256'],)).fetchone()['reader_model']
         enqueue(db, 'confirm', p['claim_sha256'], {'claim_sha256': p['claim_sha256'], 'not_model': reader}, p['score'])
         enqueue(db, 'verify', str(r['id']), {'link_id': r['id'], 'not_model': model}, p['score'])

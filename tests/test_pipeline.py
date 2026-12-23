@@ -183,3 +183,13 @@ def test_contributor_can_only_contribute_to_open_papers(db, monkeypatch):
     j = lease(['extract']).json()[0]
     r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'x', 'result': {'claims': []}, 'cost_usd': 20}, headers=me)
     assert r.status_code == 200 and c.get('/stats', headers=me).json()['model_usd_this_month'] < 1
+
+def test_pipeline_view_counts_states_by_source(db):
+    c = TestClient(app)
+    import app.api as api; api._pipeline['at'] = 0
+    load.add_problems(db, [('bulk:1', 'open', 'a bulk loaded problem about suppressors', 'text', ['x'], 'u', False)] * 2)
+    assert db.execute("select count(*) n from problem_term where problem_id='bulk:1'").fetchone()['n'] > 0
+    db.execute("insert into source_total values('arxiv', 2800000, '2026-12-23', 't') on conflict do nothing")
+    d = c.get('/pipeline', headers=H).json()
+    s = next(x for x in d['sources'] if x['source'] == 'arxiv')
+    assert s['source_total'] == 2800000 and s['records'] == sum(s['states'].values()) and d['flow']

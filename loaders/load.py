@@ -1,7 +1,7 @@
-"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge | export <file> | import <file> | add <zenodo record number>"""
+"""load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge | export <file> | import <file> | add <zenodo record number> | totals <file>"""
 import argparse, gzip, hashlib, json, pathlib, re, shutil, sqlite3, tempfile
 from app import audit, datasets, db as database, net, source_data, store, transfer
-from app.match import add_problem, rebuild_df, match_claim, candidates
+from app.match import add_problem, add_problems, rebuild_df, match_claim, candidates
 from app.fulltext import full_text
 
 SITE = 'https://lefttosolve.com'
@@ -69,21 +69,21 @@ def fetch(url):
     return json.loads(net.get(url, _gate))
 
 def load_problems(db, maximum=0):
-    """Public read API only. Biology has full statements; maths list entries carry an excerpt."""
-    n = 0
-    for p in fetch(SITE + '/api/biology')['problems']:
-        add_problem(db, p['id'], 'biology', p['title'], p.get('statement') or '', [], f'{SITE}/biology/p/{p["id"]}', bool(p.get('solved'))); n += 1
+    """Public read API only. Biology has full statements; maths list entries carry an excerpt.
+    The list is over 50,000 long, so it goes in as one bulk copy, not a problem at a time."""
+    rows = [(p['id'], 'biology', p['title'], p.get('statement') or '', [], f'{SITE}/biology/p/{p["id"]}', bool(p.get('solved')))
+            for p in fetch(SITE + '/api/biology')['problems']]
     for kind in ('open', 'unformalized'):
         offset = 0
-        while not maximum or n < maximum:
+        while not maximum or len(rows) < maximum:
             d = fetch(f'{SITE}/api/problems?kind={kind}&limit=500&offset={offset}')
-            for p in d['items']:
-                add_problem(db, p['id'], kind, p['title'], p.get('excerpt') or '', p.get('fields') or [], f'{SITE}/p/{p["id"]}',
-                            bool(p.get('solved') or p.get('pending'))); n += 1
+            rows += [(p['id'], kind, p['title'], p.get('excerpt') or '', p.get('fields') or [], f'{SITE}/p/{p["id"]}',
+                      bool(p.get('solved') or p.get('pending'))) for p in d['items']]
             offset += len(d['items'])
             if not d['items'] or offset >= d['total']: break
+    add_problems(db, rows)
     rebuild_df(db)
-    return n
+    return len(rows)
 
 def rematch(db):
     """Match every result claim again. Needed after new problems, including questions found in papers."""
@@ -120,12 +120,14 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
     full = 0
     for r in rows:
         found = candidates(db, r['text'], k=1)
+        store.set_state(db, r['id'], 'chosen')
         held = r['fulltext_sha256']
         # a Europe PMC paper is known by its DOI, and its full text by the PMC number in its address
         text = None if held else get(r['url'] if r['source'] == 'europepmc' else r['id'], r['source'])
         sha = held or (add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256'])
         store.enqueue(db, 'audit', sha + ':audit-v2', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score'] if found else 0)
         full += bool(held or text)
+        store.set_state(db, r['id'], 'files_fetched')
         listed = check(r['doi'])          # a published correction or retraction is a fact, so it needs no second opinion
         db.execute("""insert into audit_run(paper_id,check_name,outcome) values(%s,'corrections',%s) on conflict do nothing""",
                    (r['id'], 'not checked' if listed is None else f'{len(listed)} listed by Europe PMC'))
@@ -152,6 +154,15 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
     print(f'{len(rows)} papers queued for audit, {full} with full text')
     return len(rows)
 
+def load_totals(db, path):
+    """[{"source","total","as_of","note"}]: how much each source holds, read elsewhere on a stated date."""
+    rows = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
+    for r in rows:
+        db.execute("""insert into source_total values(%s,%s,%s,%s) on conflict(source)
+              do update set total=excluded.total, as_of=excluded.as_of, note=excluded.note""",
+              (r['source'], r['total'], r['as_of'], r.get('note', '')))
+    return len(rows)
+
 def purge(db):
     """Once a paper's jobs are finished, drop full text whose licence is not an open one. Quotes and offsets stay."""
     return db.execute("""update passage s set text='' where s.level='full' and s.text<>''
@@ -162,12 +173,13 @@ def purge(db):
               where j.payload->>'passage_sha256'=s.sha256 and lower(coalesce(p.licence,'')) ~ '(creativecommons|^cc[- 0])')""").rowcount
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add']); ap.add_argument('paths', nargs='*')
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add', 'totals']); ap.add_argument('paths', nargs='*')
     ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
     ap.add_argument('--topics', help='arXiv groups, comma separated'); ap.add_argument('--open-only', action='store_true', help='openly licensed papers only'); a = ap.parse_args()
     with database.connect() as db:
         database.migrate(db)
         if a.what == 'pool': print('papers added', load_pool(db, a.paths[0], a.limit, a.source))
+        elif a.what == 'totals': print('source totals', load_totals(db, a.paths[0]))
         elif a.what == 'problems': print('problems loaded', load_problems(db, a.max))
         elif a.what == 'claims': print('claims added, refused', load_claims(db, *a.paths))
         elif a.what == 'purge': print('texts dropped', purge(db))

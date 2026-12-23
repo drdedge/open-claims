@@ -14,6 +14,7 @@ bash deploy/gcp.sh
 job() { gcloud run jobs execute claims-load --project="$PROJECT" --region="$REGION" --wait "$@"; }
 job                                                              # the problem list
 job --args=-m,loaders.load,import,results/chem.json.gz,results/biology.json.gz
+[ -f results/source_totals.json ] && job --args=-m,loaders.load,totals,results/source_totals.json
 URL=$(gcloud run services describe claims-api --project="$PROJECT" --region="$REGION" --format='value(status.url)')
 echo "what the cloud copy now holds:"
 # the token goes to curl on standard input, so it is never printed and never in the process list

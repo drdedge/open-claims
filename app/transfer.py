@@ -4,6 +4,7 @@ Audit findings never travel: unconfirmed ones must not end up in a public file."
 import gzip, json
 from psycopg.types.json import Jsonb
 from .match import terms, rebuild_df
+from .store import catch_up_states
 
 # a check has no natural key, so an identical one is not added twice
 SAME = {'claim_check': ('claim_sha256', 'reader_model', 'reader_prompt', 'verdict'), 'link_check': ('link_id', 'model', 'verdict', 'reason')}
@@ -52,4 +53,5 @@ def import_(db, path):
                     for t in terms(r['title'] + ' ' + r['text']):
                         db.execute('insert into problem_term values(%s,%s) on conflict do nothing', (r['id'], t))
         rebuild_df(db)
+        catch_up_states(db)
     return added

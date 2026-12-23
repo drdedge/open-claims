@@ -1,5 +1,5 @@
 """HTTP API. Agents send X-Agent-Token and never see the database."""
-import hmac, os, pathlib
+import hmac, os, pathlib, time
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
@@ -126,6 +126,40 @@ def claims(q: str = '', kind: str = '', paper: str = '', limit: int = 100, offse
         from claim c join paper p on p.id=c.paper_id join passage s on s.sha256=c.passage_sha256
         where (%s='' or c.statement ilike %s) and (%s='' or c.kind=%s) and (%s='' or p.id=%s)
         order by c.created_at desc, c.sha256 limit %s offset %s""", (bool(contributor(x_agent_token)), q, like(q), kind, kind, paper, paper, *page(limit, offset)))
+
+_pipeline = {'at': 0.0, 'body': None}
+
+@app.get('/pipeline')
+def pipeline(x_agent_token: str = Header('')):
+    """The stream from each source: its own total, our papers by current state, how many are audited, findings by
+    severity (confirmed and unconfirmed apart), and how many papers reached each state on each day. Cached 60 s."""
+    agent(x_agent_token, read=True)
+    if time.time() - _pipeline['at'] < 60: return _pipeline['body']
+    with database.connect() as db:
+        q = lambda sql: db.execute(sql).fetchall()
+        sources = {}
+        def of(name):
+            return sources.setdefault(name, {'source': name, 'source_total': None, 'total_as_of': None, 'total_note': '', 'records': 0,
+                'states': dict.fromkeys(store.STATES + ('failed',), 0), 'failed_reasons': {}, 'audited': 0, 'audited_pct': 0.0,
+                'findings': {s: dict.fromkeys(('high', 'medium', 'low'), 0) for s in ('confirmed', 'unconfirmed', 'dismissed')},
+                'claims': 0, 'links_accepted': 0})
+        for r in q('select source, state, count(*) n from paper group by 1,2'): of(r['source'])['states'][r['state']] = r['n']; of(r['source'])['records'] += r['n']
+        for r in q("select source, split_part(state_reason,':',1) why, count(*) n from paper where state='failed' group by 1,2"): of(r['source'])['failed_reasons'][r['why']] = r['n']
+        for r in q('select * from source_total'): of(r['source']).update(source_total=r['total'], total_as_of=str(r['as_of']), total_note=r['note'])
+        for r in q("""select p.source, count(distinct p.id) n from paper p join audit_run a on a.paper_id=p.id and a.check_name='model_reading'
+                       group by 1"""): of(r['source'])['audited'] = r['n']
+        for r in q('select p.source, f.status, f.severity, count(*) n from finding f join paper p on p.id=f.paper_id group by 1,2,3'):
+            of(r['source'])['findings'][r['status']][r['severity']] = r['n']
+        for r in q('select p.source, count(*) n from claim c join paper p on p.id=c.paper_id group by 1'): of(r['source'])['claims'] = r['n']
+        for r in q("""select p.source, count(*) n from link_status s join claim c on c.sha256=s.claim_sha256 join paper p on p.id=c.paper_id
+                       where s.status='accepted' group by 1"""): of(r['source'])['links_accepted'] = r['n']
+        for s in sources.values(): s['audited_pct'] = round(100 * s['audited'] / s['records'], 1) if s['records'] else 0.0
+        flow = q("""select s.at::date::text as day, p.source, s.state, count(*) n from paper_state s join paper p on p.id=s.paper_id
+                    where s.at > now() - interval '30 days' group by 1,2,3 order by 1,2,3""")
+        as_of = q('select now()::text t')[0]['t']
+    _pipeline.update(at=time.time(), body={'as_of': as_of, 'states': list(store.STATES) + ['failed'],
+                                            'sources': sorted(sources.values(), key=lambda s: -s['records']), 'flow': flow})
+    return _pipeline['body']
 
 @app.get('/papers')
 def papers(q: str = '', read: bool = False, limit: int = 100, offset: int = 0, x_agent_token: str = Header('')):
