@@ -107,7 +107,7 @@ def enqueue_extract(db, limit=100, topic_prefixes=None, get=None, shortlist=True
     """Shortlist on title and abstract, then queue the full paper, newest first. shortlist=False takes every paper. topic_prefixes narrows by arXiv group."""
     gate = net.Gate(db)
     get = get or (lambda i, s: full_text(i, s, gate))
-    rows = db.execute("""select p.id, p.source, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
+    rows = db.execute("""select p.id, p.source, p.url, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
           where (%s or exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s)))
           and not exists(select 1 from job j where j.kind='extract' and j.payload->>'paper'=p.id)
           order by p.date desc nulls last""", (not topic_prefixes, list(topic_prefixes or []))).fetchall()
@@ -117,7 +117,8 @@ def enqueue_extract(db, limit=100, topic_prefixes=None, get=None, shortlist=True
         found = candidates(db, r['text'], k=1) if shortlist else [{'score': 0}]
         if not found: continue
         held = r['fulltext_sha256']
-        text = None if held else get(r['id'], r['source'])
+        # a Europe PMC paper is known by its DOI, and its full text by the PMC number in its address
+        text = None if held else get(r['url'] if r['source'] == 'europepmc' else r['id'], r['source'])
         sha = held or (add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256'])
         if store.enqueue(db, 'extract', sha + ':extract-v3', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score']):
             n += 1; full += bool(held or text)

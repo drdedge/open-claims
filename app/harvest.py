@@ -51,7 +51,8 @@ def europepmc(state, since, setspec):
     d = json.loads((yield 'https://www.ebi.ac.uk/europepmc/webservices/rest/search?' + urllib.parse.urlencode(q)))
     items = d['resultList']['result']
     rows = [dict(source='europepmc', ident=r.get('pmcid') or r['id'], doi=r.get('doi'), title=r.get('title'), abstract=r.get('abstractText'),
-                 date=r.get('firstPublicationDate'), licence=r.get('license'), url=f'https://europepmc.org/article/{r["source"]}/{r["id"]}', topics=[]) for r in items]
+                 date=r.get('firstPublicationDate'), licence=r.get('license'), url=f'https://europepmc.org/article/PMC/{r["pmcid"]}' if r.get('pmcid') else f'https://europepmc.org/article/{r["source"]}/{r["id"]}',
+                 topics=[]) for r in items]
     nxt = d.get('nextCursorMark')
     return rows, nxt if items and nxt != state else None
 
