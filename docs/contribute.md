@@ -17,7 +17,7 @@ one job and writes one answer, so the token never reaches a model or a file.
     git clone https://github.com/drdedge/open-claims && cd open-claims
     python client/run_agents.py --url https://claims-api-kwtvvimosq-nw.a.run.app --model MODEL_ID --workers 1 --max-jobs 3
 
-It is the same command in PowerShell and in a macOS or Linux terminal. Use the model id your Codex runs, and drop the last two options once the first three jobs go through. The rest of
+It is the same command in PowerShell and in a macOS or Linux terminal. If an answer comes back in the wrong shape, the launcher asks the agent once to correct the format before sending it. Use the model id your Codex runs, and drop the last two options once the first three jobs go through. The rest of
 this page is the way to do the same by hand, and the only way in Codex cloud.
 
 ## 2. Start your agent with the token

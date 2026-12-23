@@ -20,12 +20,36 @@ def command(template, model, out):
     parts[0] = shutil.which(parts[0]) or parts[0]          # on Windows codex is codex.cmd
     return parts
 
-def answer(job, a, heartbeat_every=300):
-    """The agent's JSON for one job. The lease is renewed while it works."""
+FIX = """
+
+Your last answer could not be sent because of this: {problem}
+Your last answer was:
+{last}
+
+Reply with the same answer as JSON that matches the schema. Correct the format only: do not add findings or claims, and do not reword any quote or explanation.
+"""
+
+def problem(value, schema, where='result'):
+    """What is wrong with the shape of an answer, or None. The server still checks every answer itself."""
+    kind = schema.get('type')
+    if kind == 'object':
+        if not isinstance(value, dict): return where + ' must be an object'
+        missing, extra = sorted(set(schema['required']) - set(value)), sorted(set(value) - set(schema['required']))
+        if missing or extra: return f'{where}: missing {missing}, not allowed {extra}'
+        return next(filter(None, (problem(value[k], s, f'{where}.{k}') for k, s in schema['properties'].items())), None)
+    if kind == 'array':
+        if not isinstance(value, list): return where + ' must be a list'
+        return next(filter(None, (problem(v, schema['items'], f'{where}[{n}]') for n, v in enumerate(value))), None)
+    if kind == 'string':
+        if not isinstance(value, str): return where + ' must be text'
+        if 'enum' in schema and value not in schema['enum']: return f'{where} must be one of {schema["enum"]}'
+
+def ask(job, a, text, heartbeat_every):
+    """What the agent wrote for this text. The lease is renewed while it works."""
     env = {k: v for k, v in os.environ.items() if k not in ('OPENCLAIMS_TOKEN', 'ID_TOKEN')}
     with tempfile.TemporaryDirectory() as d:                # an empty folder: nothing of yours to read by accident
         brief, out = pathlib.Path(d, 'job.md'), pathlib.Path(d, 'answer.json')
-        brief.write_text(openclaims.brief(job) + ASK, encoding='utf-8')
+        brief.write_text(text, encoding='utf-8')
         with brief.open('rb') as stdin, pathlib.Path(d, 'log').open('wb') as log:
             p = subprocess.Popen(command(a.agent_command, a.model, str(out).replace('\\', '/')), stdin=stdin, stdout=log, stderr=log, cwd=d, env=env)
             start = renewed = time.time()
@@ -41,8 +65,22 @@ def answer(job, a, heartbeat_every=300):
                 if p.poll() is None: p.kill(); p.wait()      # never leave an agent running behind
         if p.returncode or not out.exists():
             raise RuntimeError(f'the agent failed: {pathlib.Path(d, "log").read_text(errors="replace")[-300:]}')
-        text = out.read_text(encoding='utf-8', errors='replace')
-    return json.loads(text[text.index('{'):text.rindex('}') + 1])
+        return out.read_text(encoding='utf-8', errors='replace')
+
+def answer(job, a, heartbeat_every=300):
+    """The agent's JSON for one job. An answer in the wrong shape goes back to the agent once."""
+    brief = text = openclaims.brief(job) + ASK
+    for last_try in (False, True):
+        said = ask(job, a, text, heartbeat_every)
+        try:
+            result = json.loads(said[said.index('{'):said.rindex('}') + 1])
+            wrong = problem(result, job['schema'])
+        except ValueError as e:
+            if last_try: raise
+            wrong = f'it is not JSON ({e})'
+        if not wrong or last_try: return result
+        print('Asking for job', job['id'], 'again, once:', wrong, flush=True)
+        text = brief + FIX.format(problem=wrong, last=said)
 
 def run(a):
     done, refused, errors, lock, stop, taken = collections.Counter(), [], collections.Counter(), threading.Lock(), threading.Event(), [0]

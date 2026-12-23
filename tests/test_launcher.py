@@ -1,7 +1,9 @@
 """The launcher against a stand-in server and a stand-in agent."""
 import pathlib, sys, threading
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'client'))
-import openclaims, run_agents
+import openclaims, run_agents, pytest
+from app import store
+from app.prompts import PROMPTS
 
 AGENT = """import os, sys
 assert 'OPENCLAIMS_TOKEN' not in os.environ
@@ -67,3 +69,24 @@ def test_a_long_job_is_renewed_and_a_failed_renewal_does_not_lose_it(tmp_path, m
     monkeypatch.setattr(run_agents.answer, '__defaults__', (0.3,))
     done, _ = run_agents.run(a)
     assert done == {'audit': 1} and calls.count('/jobs/1/heartbeat') >= 2
+
+def test_a_format_slip_goes_back_to_the_agent_once(tmp_path, monkeypatch, capsys):
+    slip = """import sys
+ok = 'could not be sent' in sys.stdin.read()
+open(sys.argv[1], 'w').write('{"findings": []}' if ok else '{"finding": []}')
+"""
+    a, calls = stand_in(tmp_path, monkeypatch, jobs=1, script=slip, workers=1)
+    monkeypatch.setattr(openclaims, 'api', (lambda api: lambda path, body=None, **q: [
+        {**j, 'schema': PROMPTS['audit'][2]} for j in api(path, body)] if path == '/jobs/lease' else api(path, body))(openclaims.api))
+    sent = []
+    monkeypatch.setattr(openclaims, 'submit', lambda job, result, model: sent.append(result))
+    done, _ = run_agents.run(a)
+    assert done == {'audit': 1} and sent == [{'findings': []}] and 'again, once' in capsys.readouterr().out
+
+def test_the_local_check_says_what_the_server_would_refuse():
+    schema = PROMPTS['audit'][2]
+    good = dict(quote='q', category='other', severity='low', explanation='e', script='')
+    assert run_agents.problem({'findings': [good]}, schema) is None
+    for bad in ({k: v for k, v in good.items() if k != 'script'}, {**good, 'note': 'x'}, {**good, 'severity': 'huge'}, {**good, 'quote': 3}):
+        assert run_agents.problem({'findings': [bad]}, schema)
+        with pytest.raises(store.Refused): store.check({'findings': [bad]}, schema)
