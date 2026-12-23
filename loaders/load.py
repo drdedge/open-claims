@@ -62,7 +62,7 @@ def add_zenodo(db, record):
     p = db.execute('select title, passage_sha256 from paper where id=%s', (pid,)).fetchone()
     text = full_text(pid, 'zenodo', net.Gate(db))
     sha = add_passage(db, p['title'] + '\n\n' + text, 'full') if text else p['passage_sha256']
-    store.enqueue(db, 'audit', sha + ':audit-v2', {'paper': pid, 'passage_sha256': sha}, 1000)
+    store.enqueue(db, 'audit', sha + ':audit-v3', {'paper': pid, 'passage_sha256': sha}, 1000)
     return pid, 'full text' if text else 'abstract only'
 
 def fetch(url):
@@ -141,7 +141,8 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
     """Queue papers for full reading: audit first, facts after. Topic, licence and the budget (limit) choose them,
     newest first. Resemblance to a listed problem only raises a paper's priority; it never keeps one out."""
     gate = net.Gate(db)
-    get = get or (lambda i, s: full_text(i, s, gate))
+    xml = []
+    get = get or (lambda i, s: full_text(i, s, gate, xml))
     check = check or (lambda doi: audit.notices(doi, gate))
     files = files or (lambda url, keep: source_data.check(url, gate, keep))
     linked = linked or (lambda text, keep: datasets.fetch(text, gate, keep))
@@ -157,10 +158,11 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
         found = candidates(db, r['text'], k=1)
         store.set_state(db, r['id'], 'chosen')
         held = r['fulltext_sha256']
+        xml.clear()
         # a Europe PMC paper is known by its DOI, and its full text by the PMC number in its address
         text = None if held else get(r['url'] if r['source'] == 'europepmc' else r['id'], r['source'])
         sha = held or (add_passage(db, unmarked(r['title']) + '\n\n' + unmarked(text), 'full') if text else r['passage_sha256'])
-        store.enqueue(db, 'audit', sha + ':audit-v2', {'paper': r['id'], 'passage_sha256': sha}, priority + (found[0]['score'] if found else 0))
+        store.enqueue(db, 'audit', sha + ':audit-v3', {'paper': r['id'], 'passage_sha256': sha}, priority + (found[0]['score'] if found else 0))
         full += bool(held or text)
         store.set_state(db, r['id'], 'files_fetched')
         listed = check(r['doi'])          # a published correction or retraction is a fact, so it needs no second opinion
@@ -182,6 +184,9 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
             detail = json.dumps({k: v for k, v in h.items() if k not in ('rule', 'module')}, default=str)[:700]
             store.add_finding(db, r['id'], sha, None, f"{h['rule']}: {h.get('asset', '')}"[:120], 'medium',
                               f"Automatic spreadsheet check, not yet reproduced. {detail}", 'science-audit-files')
+        for h in audit.table_checks(xml[0]) if xml else []:
+            store.add_finding(db, r['id'], sha, None, f"{h['rule']}: {h['evidence'].get('caption', '')}"[:120], 'medium',
+                              f"Automatic table check, not yet reproduced. {json.dumps(h['evidence'], default=str)[:700]}", 'science-audit-tables')
         for n in listed or []:
             db.execute("""insert into finding(paper_id,passage_sha256,category,severity,explanation,detector,status)
                   values(%s,%s,'notice',%s,%s,'europepmc','confirmed') on conflict do nothing""",

@@ -119,7 +119,7 @@ def like(q): return '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_
 # Full paper text is never served: quotes, statements and links only.
 LINKS = """select l.id, l.status, l.relation, l.reason, l.judge_model, c.statement, c.quote, s.level read, p.id paper, p.title paper_title,
       p.url paper_url, p.topics, pr.id problem, pr.kind problem_kind, pr.title problem_title, pr.url problem_url,
-      (select count(*) from finding f where f.paper_id=p.id and f.severity<>'low' and f.status='confirmed') audit_findings,
+      (select count(*) from finding f where f.paper_id=p.id and f.level in ('changes_outcome','undermines_key_figure') and f.status='confirmed') audit_findings,
       (select v.reason from link_check v where v.link_id=l.id order by v.id desc limit 1) check_reason
     from link_status l join claim c on c.sha256=l.claim_sha256 join passage s on s.sha256=c.passage_sha256
       join paper p on p.id=c.paper_id join problem pr on pr.id=l.problem_id"""

@@ -3,6 +3,8 @@ Free text scanners from science-audit (MIT, app/vendor/science_audit) run here; 
 A finding is a lead to check, not a verdict: nobody has confirmed it."""
 import html, json, logging, urllib.parse
 from . import net
+import pathlib, sys, tempfile
+sys.path.append(str(pathlib.Path(__file__).parent / 'vendor' / 'science_audit'))     # their scanners import tools.scanners
 from .vendor.science_audit import text_checks
 
 def scan(text):
@@ -17,6 +19,15 @@ def scan(text):
         found = next((e[k] for k in ('matched_text', 'match', 'snippet', 'sentence') if isinstance(e.get(k), str)), '')
         out.append((h['rule'], 'medium', found, f'{h["rule"].replace("_", " ")} (automatic check): {str(e)[:600]}'))
     return out
+
+def table_checks(xml):
+    """science-audit's closure checks on a paper's JATS tables (counts, rates, totals). [] when it cannot run."""
+    try:
+        from .vendor.science_audit import table_checks as t
+        with tempfile.NamedTemporaryFile(suffix='.xml') as f:
+            f.write(xml); f.flush()
+            return t.scan_xml(f.name)
+    except Exception as e: logging.warning('table checks failed: %s', e); return []
 
 NOTICES = ('retraction', 'erratum', 'expression of concern', 'correction')
 

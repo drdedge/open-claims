@@ -134,9 +134,12 @@ def add_finding(db, paper_id, passage_sha, at, category, severity, explanation, 
                   values(%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing""",
                (paper_id, passage_sha, start, end, quote, category, severity, explanation, detector))
 
+NEEDS_SCRIPT = ('numbers_disagree', 'arithmetic_or_statistics')
+SERIOUS = ('changes_outcome', 'undermines_key_figure')      # the only levels anyone is shown
+
 def on_audit(db, p, result, model):
     found = result['findings']
-    need(len(found) <= 5, 'at most 5 findings')
+    need(len(found) <= 8, 'at most 8 findings')
     text = db.execute('select text from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['text']
     rejected = 0
     ran = lambda name, outcome: db.execute("""insert into audit_run(paper_id,check_name,outcome) values(%s,%s,%s)
@@ -144,7 +147,11 @@ def on_audit(db, p, result, model):
     for x in found:
         at = locate(x['quote'], text) if len(x['quote'].split()) >= 5 else None
         if not at: rejected += 1; event(db, 'quote_rejected', p['paper'], quote=x['quote'][:200], model=model); continue
+        if x['category'] in NEEDS_SCRIPT and not x['script'].strip():
+            rejected += 1; event(db, 'no_script', p['paper'], quote=x['quote'][:200], model=model); continue
         add_finding(db, p['paper'], p['passage_sha256'], at, x['category'], x['severity'], x['explanation'], model)
+        db.execute('update finding set script=%s where paper_id=%s and detector=%s and category=%s and explanation=%s',
+                   (x['script'] or None, p['paper'], model, x['category'], x['explanation']))
     for category, severity, quote, explanation in scan(text):
         add_finding(db, p['paper'], p['passage_sha256'], locate(quote, text) if quote else None, category, severity, explanation, 'science-audit')
     level = db.execute('select level from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['level']
@@ -217,18 +224,20 @@ def on_verify(db, p, result, model):
 def on_disprove(db, p, result, model):
     verdict = result.get('verdict')
     need(verdict in ('stands', 'disproved', 'cannot_tell'), 'bad verdict')
+    level = result.get('level')
+    need(level in SERIOUS + ('minor',), 'bad level')
     f = db.execute('select detector, severity from finding where id=%s', (p['finding_id'],)).fetchone()
     if family(model) == family(f['detector']):
         need(not p.get('independent'), 'this check needs a model from a different company than the one that made the finding')
         reason = str(result.get('reason', ''))[:2000]
-        db.execute('update finding set same_family_verdict=%s, same_family_checker=%s, same_family_reason=%s, status=%s where id=%s',
-                   (verdict, model, reason, 'unconfirmed', p['finding_id']))       # recorded only, until this check is measured
-        if verdict == 'stands' and f['severity'] == 'high':      # only serious survivors are worth a second company's model
+        db.execute('update finding set same_family_verdict=%s, same_family_checker=%s, same_family_reason=%s, same_family_level=%s, status=%s where id=%s',
+                   (verdict, model, reason, level, 'unconfirmed', p['finding_id']))       # recorded only, until this check is measured
+        if verdict == 'stands' and level in SERIOUS:      # only serious survivors are worth a second company's model
             enqueue(db, 'disprove', f"{p['finding_id']}:independent", {**p, 'independent': True}, 0)
         return {}
     status = {'stands': 'confirmed', 'disproved': 'dismissed'}.get(verdict, 'unconfirmed')
-    db.execute('update finding set status=%s, checker=%s, check_reason=%s where id=%s',
-               (status, model, str(result.get('reason', ''))[:2000], p['finding_id']))
+    db.execute('update finding set status=%s, checker=%s, check_reason=%s, level=%s where id=%s',
+               (status, model, str(result.get('reason', ''))[:2000], level, p['finding_id']))
     return {}
 
 HANDLERS = {'audit': on_audit, 'disprove': on_disprove, 'extract': on_extract, 'judge': on_judge, 'confirm': on_confirm, 'verify': on_verify}

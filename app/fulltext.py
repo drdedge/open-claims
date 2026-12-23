@@ -81,11 +81,13 @@ def urls(paper_id, source, gate=None):
     elif source == 'europepmc' and (m := re.search(r'PMC\d+', paper_id)):
         yield f'https://www.ebi.ac.uk/europepmc/webservices/rest/{m[0]}/fullTextXML', from_jats
 
-def full_text(paper_id, source, gate=None):
+def full_text(paper_id, source, gate=None, xml=None):
     """The text, or None if it cannot be had. A broken file must not stop the run."""
     try:
         for url, parse in urls(paper_id, source, gate):
-            try: text = parse(net.get(url, gate, tries=3))
+            try:
+                raw = net.get(url, gate, tries=3); text = parse(raw)
+                if xml is not None and parse is from_jats: xml.append(raw)      # for the table checks, so nothing is fetched twice
             except Exception as e: print('no text from', url, e); continue
             if len(text) >= MIN_CHARS: return text
     except Exception as e: print('no text for', paper_id, e)

@@ -157,8 +157,8 @@ def test_audit_comes_first_and_its_findings_reach_claims(db):
     db.execute("delete from job; delete from finding")
     load.enqueue_reading(db, check=lambda doi: None, files=lambda u, k: ('not run', []), linked=lambda t, k: [], get=lambda i, s: ABSTRACT + '\n\nAs an AI language model, I cannot verify this. ' + ABSTRACT)
     assert [r['kind'] for r in db.execute('select kind from job')] == ['audit']
-    found = {'findings': [{'quote': 'every ell-graph is a suppressor of selection', 'category': 'overclaim', 'severity': 'high', 'explanation': 'too wide'},
-                          {'quote': 'words that are not in the paper at all', 'category': 'other', 'severity': 'low', 'explanation': 'x'}]}
+    found = {'findings': [{'quote': 'every ell-graph is a suppressor of selection', 'category': 'overclaim', 'severity': 'high', 'explanation': 'too wide', 'script': ''},
+                          {'quote': 'words that are not in the paper at all', 'category': 'other', 'severity': 'low', 'explanation': 'x', 'script': ''}]}
     run(['audit'], 1, 1, lambda k, i: (found, 'm-audit', 0, None), client_call(c))
     run(['extract'], 1, 1, fake({'extract': 'm-small'}), client_call(c))
     assert db.execute("select count(*) n from job where kind='disprove'").fetchone()['n'] == 2    # the model's and the scanner's
@@ -167,8 +167,8 @@ def test_audit_comes_first_and_its_findings_reach_claims(db):
     assert j['inputs']['finding'] == 'too wide' or 'automatic check' in j['inputs']['finding']
     db.execute("update finding set detector='claude-x' where detector='m-audit'")
     mine = db.execute("select key::bigint id from job where kind='disprove' and payload->>'finding_id'=(select id::text from finding where detector='claude-x')").fetchone()
-    with pytest.raises(store.Refused): store.on_disprove(db, {'finding_id': mine['id'], 'independent': True}, {'verdict': 'stands', 'reason': ''}, 'claude-y')
-    store.on_disprove(db, {'finding_id': mine['id']}, {'verdict': 'stands', 'reason': 'checked'}, 'gemini-helium')
+    with pytest.raises(store.Refused): store.on_disprove(db, {'finding_id': mine['id'], 'independent': True}, {'verdict': 'stands', 'level': 'minor', 'reason': ''}, 'claude-y')
+    store.on_disprove(db, {'finding_id': mine['id']}, {'verdict': 'stands', 'level': 'changes_outcome', 'reason': 'checked'}, 'gemini-helium')
     audit = c.get('/claims', headers=H).json()[0]['audit']
     assert ('overclaim', 'confirmed') in [(a['category'], a['status']) for a in audit]
     assert ('overclaim', True) in [(a['category'], a['near']) for a in audit]
@@ -199,25 +199,25 @@ def test_nobody_is_offered_their_own_companys_finding_and_activity_shows_who_did
     c = TestClient(app)
     db.execute('delete from job; delete from finding')
     load.enqueue_reading(db, check=lambda doi: None, files=lambda u, k: ('not run', []), linked=lambda t, k: [], get=lambda i, s: ABSTRACT + ' ' + ABSTRACT)
-    found = {'findings': [{'quote': 'every ell-graph is a suppressor of selection', 'category': 'overclaim', 'severity': 'high', 'explanation': 'w'}]}
+    found = {'findings': [{'quote': 'every ell-graph is a suppressor of selection', 'category': 'overclaim', 'severity': 'high', 'explanation': 'w', 'script': ''}]}
     run(['audit'], 1, 1, lambda k, i: (found, 'gpt-6-astra', 0, None), client_call(c))
     lease = lambda model: c.post('/jobs/lease', json={'kinds': ['disprove'], 'model': model}, headers=H).json()
     assert lease('') == []
     j = lease('gpt-6.3-astra')[0]                              # a first check by the same company is allowed
-    done = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gpt-6.3-astra', 'result': {'verdict': 'stands', 'reason': 'r'}}, headers=H)
+    done = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gpt-6.3-astra', 'result': {'verdict': 'stands', 'level': 'undermines_key_figure', 'reason': 'r'}}, headers=H)
     assert done.status_code == 200
     f = db.execute('select * from finding').fetchone()
     assert f['status'] == 'unconfirmed' and f['same_family_verdict'] == 'stands' and f['checker'] is None
     assert lease('gpt-6') == []                                # the second check is for another company only
     j = lease('gemini-helium')[0]
-    r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gpt-x', 'result': {'verdict': 'stands', 'reason': 'r'}}, headers=H)
+    r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gpt-x', 'result': {'verdict': 'stands', 'level': 'undermines_key_figure', 'reason': 'r'}}, headers=H)
     assert r.status_code == 422
     d = c.get('/activity', headers=H).json()
     assert d['contributors'][0]['refused'] == 1 and any(x['last_refusal'] for x in d['jobs']) and j['lease_token'] not in json.dumps(d)
     job = db.execute('select status, error, attempts from job where id=%s', (j['id'],)).fetchone()
     assert job['status'] == 'queued' and job['error'].startswith('refused:') and job['attempts'] == 1     # released, reason kept
     j = lease('gemini-helium')[0]
-    send = lambda: c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gemini-helium', 'result': {'verdict': 'stands', 'reason': 'r'}}, headers=H).json()
+    send = lambda: c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gemini-helium', 'result': {'verdict': 'stands', 'level': 'undermines_key_figure', 'reason': 'r'}}, headers=H).json()
     send()
     assert send() == {'already_saved': True}
 
@@ -248,3 +248,12 @@ def test_daily_limit_is_raised_only_for_the_named_contributor(monkeypatch):
     from app import api
     monkeypatch.setenv('CONTRIB_DAILY_LIMITS', 'x:600')
     assert api.daily_limit('contrib:x') == 600 and api.daily_limit('contrib:y') == 200
+
+def test_a_numerical_finding_without_a_script_is_refused(db):
+    db.execute("delete from job; delete from finding")
+    load.enqueue_reading(db, check=lambda doi: None, files=lambda u, k: ('not run', []), linked=lambda t, k: [], get=lambda i, s: ABSTRACT + ' ' + ABSTRACT)
+    j = db.execute("select payload from job where kind='audit' limit 1").fetchone()['payload']
+    x = {'quote': 'every ell-graph is a suppressor of selection', 'category': 'numbers_disagree', 'severity': 'high', 'explanation': 'n', 'script': ''}
+    assert store.on_audit(db, j, {'findings': [x]}, 'm')['rejected'] == 1
+    assert store.on_audit(db, j, {'findings': [dict(x, script='print(1)')]}, 'm')['findings'] == 1
+    assert db.execute("select script from finding where detector='m'").fetchone()['script'] == 'print(1)'
