@@ -82,6 +82,24 @@ def answer(job, a, heartbeat_every=300):
         print('Asking for job', job['id'], 'again, once:', wrong, flush=True)
         text = brief + FIX.format(problem=wrong, last=said)
 
+def git(*args):
+    """One git command in the launcher's own checkout; None if it fails. It never stops to ask for a password."""
+    try:
+        r = subprocess.run(['git', '-C', str(pathlib.Path(__file__).resolve().parent), *args], capture_output=True, text=True,
+                           timeout=15, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0'})
+    except (OSError, subprocess.SubprocessError): return None
+    return r.stdout.strip() if r.returncode == 0 else None
+
+def version_lines():
+    """Which commit this launcher is, and how to update when the repository has moved on."""
+    here = git('rev-parse', 'HEAD')
+    if not here: return ['Launcher version unknown: this is not a git checkout.']
+    lines, latest = [f'Launcher version {here[:7]}'], (git('ls-remote', 'origin', 'refs/heads/main') or '').split()
+    if not latest: lines.append('Could not ask the repository whether this is the latest version.')
+    elif latest[0] != here and git('merge-base', '--is-ancestor', latest[0], here) is None:
+        lines.append(f'BEHIND the repository (latest {latest[0][:7]}). To update: git fetch origin, then git checkout origin/main')
+    return lines
+
 def run(a):
     done, refused, errors, lock, stop, taken = collections.Counter(), [], collections.Counter(), threading.Lock(), threading.Event(), [0]
     def note(problem):
@@ -123,6 +141,7 @@ def main(argv=None):
     ap.add_argument('--kinds', default='audit,extract,disprove'); ap.add_argument('--agent-command', default=AGENT)
     ap.add_argument('--timeout', type=int, default=1500, help='seconds for one job'); ap.add_argument('--pause', type=int, default=10)
     a = ap.parse_args(argv)
+    print(*version_lines(), sep='\n', flush=True)
     if not a.url: ap.error('give --url or set OPENCLAIMS_URL')
     os.environ['OPENCLAIMS_URL'] = a.url
     if not os.environ.get('OPENCLAIMS_TOKEN'): os.environ['OPENCLAIMS_TOKEN'] = getpass.getpass('Contributor token (hidden): ').strip()

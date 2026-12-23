@@ -94,3 +94,14 @@ def test_the_local_check_says_what_the_server_would_refuse():
 def test_less_than_signs_survive_cleaning():
     from app.harvest import clean
     assert clean('<h4>Results</h4> time to union (p <0.001); CRP >20 mg/L <i>and</i> n&lt;5') == 'Results time to union (p <0.001); CRP >20 mg/L and n<5'
+
+def test_the_launcher_says_which_version_it_is_and_when_it_is_behind(monkeypatch):
+    def git_says(**answers):
+        monkeypatch.setattr(run_agents, 'git', lambda *a: answers.get(a[0].replace('-', '_')))
+        return '\n'.join(run_agents.version_lines())
+    old, new = 'a' * 40, 'b' * 40
+    assert 'not a git checkout' in git_says()
+    assert git_says(rev_parse=old, ls_remote=old + '\trefs/heads/main') == 'Launcher version aaaaaaa'
+    assert 'BEHIND' in git_says(rev_parse=old, ls_remote=new + '\trefs/heads/main')
+    assert 'BEHIND' not in git_says(rev_parse=old, ls_remote=new + '\trefs/heads/main', merge_base='')    # ahead of it
+    assert 'Could not ask' in git_says(rev_parse=old)
