@@ -1,0 +1,37 @@
+[
+ {
+  "source": "arxiv",
+  "total": 3312586,
+  "open_total": null,
+  "note": "arXiv's monthly submissions CSV, summed. No count by licence is published; most papers allow reading, not redistribution.",
+  "as_of": "2026-12-23"
+ },
+ {
+  "source": "zenodo",
+  "total": 8160977,
+  "open_total": 4791949,
+  "note": "Records API. All record types (papers, data, software, images); open_total is CC BY 4.0 only.",
+  "as_of": "2026-12-23"
+ },
+ {
+  "source": "europepmc",
+  "total": 43893989,
+  "open_total": 8538554,
+  "note": "Search hitCount (MED, PMC, preprints). open_total is the open-access subset, with full text.",
+  "as_of": "2026-12-23"
+ },
+ {
+  "source": "biorxiv",
+  "total": 367145,
+  "open_total": null,
+  "note": "api.biorxiv.org count_new_papers since 2013 (504987 versions). Licence is per paper.",
+  "as_of": "2026-12-23"
+ },
+ {
+  "source": "medrxiv",
+  "total": 94595,
+  "open_total": null,
+  "note": "api.biorxiv.org count_new_papers since 2013 (117397 versions). Licence is per paper.",
+  "as_of": "2026-12-23"
+ }
+]
