@@ -54,13 +54,30 @@ def candidates(db, text, k=3, min_score=12.0, min_shared=3, not_from='', kinds=N
         order by score desc, t.problem_id limit %s""",
         (max(n, 2), list(terms(text)), kinds, kinds, not_from, n, min_shared, max(n, 2), min(min_score, 2.5 * math.log(max(n, 2))), k)).fetchall()
 
+NAMED = re.compile(r'lefttosolve\.com/(?:biology/)?p/([A-Za-z0-9._-]+[A-Za-z0-9])|\b(oeis[- ]a\d{6}|A\d{6}|mo-\d+)\b', re.I)
+
+def named(db, text, limit=5):
+    """Problems the paper itself names, by their address or their OEIS or MathOverflow number. Claimed and solved
+    ones count too: the point is to test whether the paper really answers what it names."""
+    ids = []
+    for url_id, short in NAMED.findall(text):
+        pid = (url_id or short).replace(' ', '-')
+        if re.fullmatch(r'[Aa]\d{6}', pid): pid = 'oeis-' + pid
+        ids += [pid, pid.lower()]
+    if not ids: return []
+    return [r['id'] for r in db.execute('select id from problem where id=any(%s) limit %s', (list(dict.fromkeys(ids)), limit)).fetchall()]
+
 def match_claim(db, sha, k=2):
     # a claim imported without its paper text cannot be judged here
-    if not db.execute("select 1 from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=%s and s.text<>''", (sha,)).fetchone(): return 0
+    text = db.execute("select s.text from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=%s and s.text<>''", (sha,)).fetchone()
+    if not text: return 0
     c = db.execute('select c.statement, c.kind, c.paper_id, p.title, p.topics from claim c join paper p on p.id=c.paper_id where c.sha256=%s', (sha,)).fetchone()
     if c['kind'] != 'result': return 0
     mathsy = any(t.split('.')[0] in ('math', 'cs', 'math-ph') for t in c['topics'])
+    mathsy = mathsy or not c['topics']                      # Zenodo gives no topics, and much of it is mathematics
     found = candidates(db, c['title'] + ' ' + c['statement'], k, not_from=c['paper_id'], kinds=None if mathsy else ['paper', 'biology'])
+    found = [{'problem_id': p, 'score': 1000.0} for p in named(db, text['text'])] + \
+            [f for f in found if f['problem_id'] not in named(db, text['text'])]
     from .store import enqueue
     for f in found:
         enqueue(db, 'judge', f'{sha}:{f["problem_id"]}', {'claim_sha256': sha, 'problem_id': f['problem_id'], 'score': f['score']}, f['score'])

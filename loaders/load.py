@@ -137,7 +137,7 @@ def sample(db, limit=24):
             order by md5(f.id::text) limit %s""", (limit,)).fetchall():
         print('sample', json.dumps(r, ensure_ascii=False), flush=True)
 
-def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None, files=None, linked=None, source=None, match=None):
+def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None, files=None, linked=None, source=None, match=None, priority=0):
     """Queue papers for full reading: audit first, facts after. Topic, licence and the budget (limit) choose them,
     newest first. Resemblance to a listed problem only raises a paper's priority; it never keeps one out."""
     gate = net.Gate(db)
@@ -160,7 +160,7 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
         # a Europe PMC paper is known by its DOI, and its full text by the PMC number in its address
         text = None if held else get(r['url'] if r['source'] == 'europepmc' else r['id'], r['source'])
         sha = held or (add_passage(db, unmarked(r['title']) + '\n\n' + unmarked(text), 'full') if text else r['passage_sha256'])
-        store.enqueue(db, 'audit', sha + ':audit-v2', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score'] if found else 0)
+        store.enqueue(db, 'audit', sha + ':audit-v2', {'paper': r['id'], 'passage_sha256': sha}, priority + (found[0]['score'] if found else 0))
         full += bool(held or text)
         store.set_state(db, r['id'], 'files_fetched')
         listed = check(r['doi'])          # a published correction or retraction is a fact, so it needs no second opinion
@@ -189,6 +189,19 @@ def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=Fals
     print(f'{len(rows)} papers queued for audit, {full} with full text')
     return len(rows)
 
+def load_briefs(db, gate=None):
+    """Mathematics problems are listed with an excerpt only. Before a match is judged, fetch the full brief of each
+    problem that is waiting to be judged."""
+    gate = gate or net.Gate(db)
+    rows = db.execute("""select distinct p.id, p.title from job j join problem p on p.id=j.payload->>'problem_id'
+          where j.kind='judge' and j.status='queued' and p.kind in ('open','unformalized') and length(p.text)<1500""").fetchall()
+    for r in rows:
+        try: brief = net.get(f'{SITE}/p/{r["id"]}/agent.txt', gate, tries=3).decode('utf-8', 'replace')
+        except Exception as e: print('no brief for', r['id'], e); continue
+        part = re.search(r'\nTHE PROBLEM\n(.*?)(?=\n[A-Z][A-Z ]{6,}\n|\Z)', brief, re.S)
+        db.execute('update problem set text=%s where id=%s', ((part.group(1) if part else brief)[:8000].replace('\x00', ''), r['id']))
+    return len(rows)
+
 def load_totals(db, path):
     """[{"source","total","as_of","note"}]: how much each source holds, read elsewhere on a stated date."""
     rows = json.loads(pathlib.Path(path).read_text(encoding='utf-8'))
@@ -208,8 +221,8 @@ def purge(db):
               where j.payload->>'passage_sha256'=s.sha256 and lower(coalesce(p.licence,'')) ~ '(creativecommons|^cc[- 0])')""").rowcount
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add', 'totals', 'depth', 'sample']); ap.add_argument('paths', nargs='*')
-    ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
+    ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add', 'totals', 'depth', 'sample', 'briefs']); ap.add_argument('paths', nargs='*')
+    ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source'); ap.add_argument('--priority', type=int, default=0, help='put these ahead of the queue')
     ap.add_argument('--topics', help='arXiv groups, comma separated'); ap.add_argument('--match', help='only papers whose title or abstract matches this pattern'); ap.add_argument('--open-only', action='store_true', help='openly licensed papers only'); a = ap.parse_args()
     with database.connect() as db:
         database.migrate(db)
@@ -225,4 +238,5 @@ if __name__ == '__main__':
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
         elif a.what == 'depth': depth(db)
         elif a.what == 'sample': sample(db, a.limit or 24)
-        else: enqueue_reading(db, a.limit or 100, a.topics.split(',') if a.topics else None, open_only=a.open_only, source=a.source, match=a.match)
+        elif a.what == 'briefs': print('briefs fetched', load_briefs(db))
+        else: enqueue_reading(db, a.limit or 100, a.topics.split(',') if a.topics else None, open_only=a.open_only, source=a.source, match=a.match, priority=a.priority)

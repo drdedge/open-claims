@@ -45,6 +45,22 @@ def zenodo(state, since, setspec):
                          date=date, licence=next((x for x in f('rights') if 'creativecommons' in x), None), url=f'https://zenodo.org/records/{oid}', topics=[]))
     return rows, token
 
+def zenodo_search(state, since, setspec):
+    """Zenodo records that match a search, newest first. For finding papers that say which problem they answer.
+    --set is the search; Zenodo pages of 25 are what it serves without a key."""
+    page = int(state or 1)
+    q = {'q': setspec, 'sort': 'mostrecent', 'size': 25, 'page': page}
+    d = json.loads((yield 'https://zenodo.org/api/records?' + urllib.parse.urlencode(q)))
+    hits = d['hits']['hits']
+    rows = []
+    for h in hits:
+        m = h['metadata']
+        if (m.get('publication_date') or '') < since: continue
+        licence = (m.get('license') or {}).get('id')
+        rows.append(dict(source='zenodo', ident=str(h['id']), doi=h.get('doi'), title=m.get('title'), abstract=m.get('description'),
+                         date=m.get('publication_date'), licence=licence, url=f'https://zenodo.org/records/{h["id"]}', topics=[]))
+    return rows, str(page + 1) if hits and page * 25 < d['hits']['total'] else None
+
 def europepmc(state, since, setspec):
     today = datetime.date.today().isoformat()
     q = {'query': f'OPEN_ACCESS:y AND HAS_ABSTRACT:y AND FIRST_PDATE:[{since} TO {today}]' + (f' AND ({setspec})' if setspec else ''),
@@ -100,7 +116,7 @@ def elife(state, since, setspec):
     newer = d['items'] and (d['items'][-1].get('versionDate') or '') >= since
     return rows, str(page + 1) if newer and page * 20 < d['total'] else None
 
-SOURCES = {'plos': plos, 'elife': elife, 'arxiv': arxiv, 'zenodo': zenodo, 'europepmc': europepmc, 'biorxiv': rxiv('biorxiv'), 'medrxiv': rxiv('medrxiv')}
+SOURCES = {'zenodo-search': zenodo_search, 'plos': plos, 'elife': elife, 'arxiv': arxiv, 'zenodo': zenodo, 'europepmc': europepmc, 'biorxiv': rxiv('biorxiv'), 'medrxiv': rxiv('medrxiv')}
 
 def run(db, source, since, setspec='', limit=1000, get=None):
     """Harvest until the source is exhausted or about `limit` records have been read. Returns papers added."""

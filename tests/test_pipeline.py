@@ -237,3 +237,9 @@ def test_parallel_leases_cannot_pass_the_contributor_cap(db, monkeypatch):
     with cf.ThreadPoolExecutor(16) as pool:
         got = list(pool.map(lambda _: c.post('/jobs/lease', json={'kinds': ['audit']}, headers={'X-Agent-Token': 'outsider'}), range(16)))
     assert sum(len(r.json()) for r in got if r.status_code == 200) == 3
+
+def test_a_problem_the_paper_names_is_matched_even_without_topics(db):
+    load.add_problem(db, 'oeis-a121065', 'open', 'A recurrence', 'Conjectured recurrence.', [], 'https://example/o', True)
+    assert match.named(db, 'We prove the conjecture on OEIS A121065.') == ['oeis-a121065']
+    assert match.named(db, 'See https://lefttosolve.com/p/oeis-a121065.') == ['oeis-a121065']
+    assert match.named(db, 'Nothing is named here, 1234567 included.') == []
