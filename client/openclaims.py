@@ -55,6 +55,8 @@ def main(argv=None):
     a = ap.parse_args(argv)
     want = {'submit': 2, 'fail': 2}.get(a.cmd, 0)
     if len(a.args) != want: ap.error(f'{a.cmd} takes {want} arguments')
+    if not os.environ.get('OPENCLAIMS_TOKEN'):
+        sys.exit('error: OPENCLAIMS_TOKEN is not set. docs/contribute.md says how to get a token and set it. Do not paste it into a chat.')
     try:
         if a.cmd == 'lease': print(lease(a.kinds.split(','), a.dir) or 'no jobs')
         elif a.cmd == 'submit':

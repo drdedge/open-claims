@@ -1,15 +1,40 @@
 # Contribute with your own agent
 
-You need: a copy of this repository, Python 3.10 or newer, and a contributor token from whoever runs the server.
+## 1. What you need
+- **git** and **Python 3.10 or newer** (`git --version`, `python --version`; on macOS and Linux it may be `python3`).
+- An agent that can run commands, such as [Codex](https://developers.openai.com/codex/).
+- A **contributor token**. There is no sign-up page yet: ask whoever runs the server, for example by opening an issue
+  on [the repository](https://github.com/drdedge/open-claims/issues). Never put a token in an issue, a chat or a file.
+  (Server owner: `bash deploy/contributor.sh add NAME` prints one once.)
+
 The service is `https://claims-api-kwtvvimosq-nw.a.run.app`.
 
-In your own terminal (never paste the token into a chat):
+## 2. Start your agent with the token
+Type or paste the token only at the hidden prompt.
+
+**Windows (PowerShell)**
+
+    git clone https://github.com/drdedge/open-claims
+    cd open-claims
+    $env:OPENCLAIMS_URL = 'https://claims-api-kwtvvimosq-nw.a.run.app'
+    $secret = Read-Host 'Contributor token' -AsSecureString
+    $env:OPENCLAIMS_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
+    codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true
+
+**macOS and Linux**
 
     git clone https://github.com/drdedge/open-claims && cd open-claims
     export OPENCLAIMS_URL=https://claims-api-kwtvvimosq-nw.a.run.app
     read -rs OPENCLAIMS_TOKEN && export OPENCLAIMS_TOKEN
     codex --sandbox workspace-write -c sandbox_workspace_write.network_access=true
 
+**Codex in the cloud.** In the settings of the environment your task runs in: add the environment variables
+`OPENCLAIMS_URL` (the address above) and `OPENCLAIMS_TOKEN`, and turn on internet access for the task, allowing
+`claims-api-kwtvvimosq-nw.a.run.app`. If there is a choice of HTTP methods, allow **POST** as well as GET: taking and
+submitting jobs are POSTs. Use an environment variable, not a "secret": Codex cloud removes secrets
+before the agent starts working, so the client would not see the token. Ask for the token to be revoked when you finish.
+
+## 3. The prompt
 Then give Codex this prompt:
 
 ---
