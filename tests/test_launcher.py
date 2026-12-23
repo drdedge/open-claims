@@ -1,5 +1,5 @@
 """The launcher against a stand-in server and a stand-in agent."""
-import pathlib, sys
+import pathlib, sys, threading
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'client'))
 import openclaims, run_agents
 
@@ -25,3 +25,45 @@ def test_token_stays_out_of_the_agent_and_refusals_are_not_retried(tmp_path, mon
     done, refused = run_agents.run(a)
     assert done == {'audit': 2} and len(refused) == 1
     assert '/jobs/2/fail' not in calls and calls.count('/jobs/2/result') == 1
+
+def stand_in(tmp_path, monkeypatch, jobs, result=lambda path: {}, script=AGENT, **over):
+    """A mock queue and agent; returns the launcher's options and the calls made."""
+    agent = tmp_path / 'agent.py'; agent.write_text(script)
+    queue = [{'id': n, 'kind': 'audit', 'lease_token': 't', 'instructions': 'read', 'schema': {}, 'inputs': {'passage': 'text'}} for n in range(1, jobs + 1)]
+    calls, lock = [], threading.Lock()
+    def api(path, body=None, **q):
+        with lock:
+            calls.append(path)
+            if path == '/jobs/lease': return [queue.pop(0)] if queue else []
+        return result(path)
+    monkeypatch.setattr(openclaims, 'api', api)
+    opts = dict(kinds='audit', model='m', workers=3, max_jobs=100, timeout=30, pause=0, agent_command=f'"{sys.executable}" "{agent}" "{{out}}"')
+    return type('A', (), {**opts, **over}), calls
+
+def test_three_workers_share_one_job_cap(tmp_path, monkeypatch):
+    a, calls = stand_in(tmp_path, monkeypatch, jobs=20, max_jobs=5)
+    done, _ = run_agents.run(a)
+    assert done == {'audit': 5} and calls.count('/jobs/lease') == 5
+
+def test_an_empty_queue_ends_the_run(tmp_path, monkeypatch):
+    a, calls = stand_in(tmp_path, monkeypatch, jobs=2)
+    done, _ = run_agents.run(a)
+    assert done == {'audit': 2} and calls.count('/jobs/lease') <= 5
+
+def test_the_same_error_three_times_stops_and_is_reported(tmp_path, monkeypatch, capsys):
+    long = '422: ' + 'why ' * 300 + 'THE-END'
+    def refuse(path): raise RuntimeError(long)
+    a, calls = stand_in(tmp_path, monkeypatch, jobs=20, result=refuse, workers=1)
+    done, refused = run_agents.run(a)
+    out = capsys.readouterr().out
+    assert len(refused) == 3 and calls.count('/jobs/lease') == 3 and not [c for c in calls if c.endswith('/fail')]
+    assert 'Refused 3 time(s): ' + long in out      # the server's whole explanation
+
+def test_a_long_job_is_renewed_and_a_failed_renewal_does_not_lose_it(tmp_path, monkeypatch):
+    def renew(path):
+        if path.endswith('/heartbeat'): raise RuntimeError('503: busy')
+        return {}
+    a, calls = stand_in(tmp_path, monkeypatch, jobs=1, result=renew, workers=1, script='import time; time.sleep(1.5)\n' + AGENT)
+    monkeypatch.setattr(run_agents.answer, '__defaults__', (0.3,))
+    done, _ = run_agents.run(a)
+    assert done == {'audit': 1} and calls.count('/jobs/1/heartbeat') >= 2

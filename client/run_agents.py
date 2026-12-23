@@ -29,10 +29,16 @@ def answer(job, a, heartbeat_every=300):
         with brief.open('rb') as stdin, pathlib.Path(d, 'log').open('wb') as log:
             p = subprocess.Popen(command(a.agent_command, a.model, str(out).replace('\\', '/')), stdin=stdin, stdout=log, stderr=log, cwd=d, env=env)
             start = renewed = time.time()
-            while p.poll() is None:
-                time.sleep(0.2)
-                if time.time() - start > a.timeout: p.kill(); raise RuntimeError('the agent took too long')
-                if time.time() - renewed > heartbeat_every: openclaims.heartbeat(job); renewed = time.time()
+            try:
+                while p.poll() is None:
+                    time.sleep(0.2)
+                    if time.time() - start > a.timeout: raise RuntimeError('the agent took too long')
+                    if time.time() - renewed > heartbeat_every:
+                        renewed = time.time()
+                        try: openclaims.heartbeat(job)        # one missed renewal must not lose the work
+                        except (RuntimeError, OSError) as e: print('Could not renew job', job['id'], e, flush=True)
+            finally:
+                if p.poll() is None: p.kill(); p.wait()      # never leave an agent running behind
         if p.returncode or not out.exists():
             raise RuntimeError(f'the agent failed: {pathlib.Path(d, "log").read_text(errors="replace")[-300:]}')
         text = out.read_text(encoding='utf-8', errors='replace')
@@ -68,6 +74,7 @@ def run(a):
     with cf.ThreadPoolExecutor(a.workers) as pool:
         for f in [pool.submit(worker) for _ in range(a.workers)]: f.result()
     print(f'Completed {dict(done)} | refused {len(refused)} | {a.model} | {time.time() - start:.0f} s')
+    for reason, n in collections.Counter(refused).most_common(): print(f'Refused {n} time(s): {reason}')
     return done, refused
 
 def main(argv=None):
