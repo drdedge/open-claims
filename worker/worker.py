@@ -51,7 +51,7 @@ def gemini(model, project, kind, inputs):
     token = json.load(urllib.request.urlopen(req, timeout=10))['access_token']
     _, system, schema = PROMPTS[kind]
     body = {'systemInstruction': {'parts': [{'text': system}]}, 'contents': [{'role': 'user', 'parts': [{'text': render(kind, inputs)}]}],
-            'generationConfig': {'responseMimeType': 'application/json', 'responseJsonSchema': schema, 'maxOutputTokens': 16000}}
+            'generationConfig': {'responseMimeType': 'application/json', 'responseJsonSchema': schema, 'maxOutputTokens': 32000, 'thinkingConfig': {'thinkingLevel': 'low'}}}
     url = f'https://aiplatform.googleapis.com/v1/projects/{project}/locations/global/publishers/google/models/{model}:generateContent'
     r = json.load(urllib.request.urlopen(urllib.request.Request(url, data=json.dumps(body).encode(),
           headers={'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json'}), timeout=300))

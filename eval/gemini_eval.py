@@ -20,9 +20,9 @@ from app.prompts import PROMPTS
 from worker.worker import render
 
 # US dollars per million tokens (input, output including thinking). Check current prices before relying on them.
-PRICES = {'gemini-helium': (1.50, 7.50), 'gemini-hydrogen': (1.50, 7.50), 'gemini-3.1-flash-lite': (0.25, 1.50)}
+PRICES = {'gemini-helium': (1.50, 7.50), 'gemini-3.1-flash-lite': (0.25, 1.50)}
 # cheapest first, so a spend limit still leaves one model fully measured
-DEFAULT = 'gemini-3.1-flash-lite,gemini-helium,gemini-hydrogen'
+DEFAULT = 'gemini-3.1-flash-lite,gemini-helium'
 spent = 0.0
 
 def endpoint(model, project):
@@ -38,7 +38,7 @@ def ask(model, project, kind, inputs):
     _, system, schema = PROMPTS[kind]
     url, head = endpoint(model, project)
     body = {'systemInstruction': {'parts': [{'text': system}]}, 'contents': [{'role': 'user', 'parts': [{'text': render(kind, inputs)}]}],
-            'generationConfig': {'responseMimeType': 'application/json', 'responseJsonSchema': schema, 'maxOutputTokens': 16000}}
+            'generationConfig': {'responseMimeType': 'application/json', 'responseJsonSchema': schema, 'maxOutputTokens': 32000, 'thinkingConfig': {'thinkingLevel': 'low'}}}
     for attempt in range(5):
         start = time.time()
         try:
@@ -107,7 +107,7 @@ def main():
     ap.add_argument('--models', default=DEFAULT)
     ap.add_argument('--project', default=os.environ.get('GOOGLE_CLOUD_PROJECT'))
     ap.add_argument('--max-usd', type=float, default=10.0); ap.add_argument('--judge-n', type=int, default=60)
-    ap.add_argument('--papers', type=int, default=38); ap.add_argument('--out', default=str(pathlib.Path.home() / 'gemini-eval'))
+    ap.add_argument('--audit-only', action='store_true'); ap.add_argument('--papers', type=int, default=38); ap.add_argument('--out', default=str(pathlib.Path.home() / 'gemini-eval'))
     a = ap.parse_args()
     out = pathlib.Path(a.out); papers, pairs = material(out / 'text', a.judge_n); papers = papers[:a.papers]
     print(f'{len(papers)} papers, {len(pairs)} pairs')
@@ -117,8 +117,8 @@ def main():
         if probe[0] is None: print(f'{model}: not usable here: {probe[3]}'); continue
         run = lambda kind, inputs: ask(model, a.project, kind, inputs) if spent < a.max_usd else (None, 0, 0, 'spend limit')
         with cf.ThreadPoolExecutor(4) as pool:
-            ex = list(pool.map(lambda x: run('extract', {'passage': x[1]}), papers))
-            ju = list(pool.map(lambda p: run('judge', {'passage': p['text'], 'claim': p['claim'], 'problem_title': p['title'], 'problem': p['problem']}), pairs))
+            ex = [(None, 0, 0, None)] * len(papers) if a.audit_only else list(pool.map(lambda x: run('extract', {'passage': x[1]}), papers))
+            ju = [] if a.audit_only else list(pool.map(lambda p: run('judge', {'passage': p['text'], 'claim': p['claim'], 'problem_title': p['title'], 'problem': p['problem']}), pairs))
             au = list(pool.map(lambda x: run('audit', {'passage': x[1]}), papers))
             planted = [p for p in (plant(t) for _, t in papers) if p][:15]
             caught = list(pool.map(lambda p: run('audit', {'passage': p[0]}), planted))
