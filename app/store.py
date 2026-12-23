@@ -151,7 +151,7 @@ def on_audit(db, p, result, model):
         enqueue(db, 'disprove', str(f['id']), {**p, 'finding_id': f['id']}, 0)
     job = db.execute("select priority from job where kind='audit' and payload->>'paper'=%s", (p['paper'],)).fetchone()
     set_state(db, p['paper'], 'audited')
-    enqueue(db, 'extract', p['passage_sha256'] + ':extract-v3', p, job['priority'] if job else 0)      # facts come after the audit
+    enqueue(db, 'extract', p['passage_sha256'] + ':' + PROMPTS['extract'][0], p, job['priority'] if job else 0)      # facts come after the audit
     return {'findings': len(found) - rejected, 'rejected': rejected}
 
 def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
@@ -177,7 +177,7 @@ def on_extract(db, p, result, model):
     claims = result.get('claims')
     need(isinstance(claims, list) and len(claims) <= 5, 'claims must be a list of at most 5')
     text = db.execute('select text from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['text']
-    shas = [add_claim(db, p['paper'], p['passage_sha256'], text, c, model, 'extract-v3') for c in claims]
+    shas = [add_claim(db, p['paper'], p['passage_sha256'], text, c, model, PROMPTS['extract'][0]) for c in claims]
     from .match import match_claim
     for sha in filter(None, shas): match_claim(db, sha)
     set_state(db, p['paper'], 'extracted')

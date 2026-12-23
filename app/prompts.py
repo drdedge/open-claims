@@ -23,11 +23,14 @@ PROMPTS = {
    'yourself. "stands": you tried and the problem is real and checkable from this text. "disproved": it is not a problem. '
    '"cannot_tell": it needs material you do not have. Never suggest misconduct or intent.' + DATA,
    obj(verdict=enum('stands', 'disproved', 'cannot_tell'), reason=S)),
- 'extract': ('extract-v3',
+ 'extract': ('extract-v4',
    'The passage is a paper, or only its abstract. List at most 5 of its main claims that a later reader could check or build on. '
    'The first must be the headline result the abstract announces; then other findings of the paper itself, not background '
-   'it cites, sanity checks or side details. open_question is only a scientific question the paper says nobody has answered, '
-   'not planned work, a missing feature or a limitation. Quote whole sentences. kind "result": the paper says it found or proved it. '
+   'it cites, sanity checks or side details. open_question is only a precise question or conjecture that the paper says nobody '
+   'has answered and does not answer itself, so read the rest of the passage before listing one. It must be sharp enough that '
+   'a proof, a counterexample, a computation or a named experiment would settle it: say which objects, which range and under '
+   'what conditions. Leave out motivation from the introduction, broad directions, planned work, missing features and '
+   'limitations. Most papers have no open_question. Quote whole sentences. kind "result": the paper says it found or proved it. '
    'kind "open_question": the paper says it is not known. quote: exact characters copied from the passage. '
    'statement: one self-contained plain sentence, no stronger than the quote. It will be read with no paper beside it, so name the '
    'system, method or model; never write "these models" or "this effect". Zero claims is a valid answer.' + DATA,
