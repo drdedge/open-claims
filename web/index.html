@@ -88,7 +88,7 @@ const more = (rows, n) => rows.length >= n ? [el('p', {class: 'meta'}, 'Showing 
 const links = v => searchable(v, 'Search links', ['accepted', 'rejected', 'pending', 'abstract_only', 'not_a_result', 'all'], async (q, status) => {
   const rows = (await get('links', {status, limit: 500})).filter(l => (status === 'all' || l.status === status) && has(q, l.statement, l.problem_title, l.paper_title));
   return [...rows.map(l => el('div', {class: 'card'},
-    el('div', {}, el('span', {class: 'tag ' + l.status}, l.status), el('span', {class: 'tag'}, l.relation), el('span', {class: 'meta'}, 'read: ' + l.read)),
+    el('div', {}, el('span', {class: 'tag ' + l.status}, l.status), el('span', {class: 'tag'}, l.relation), el('span', {class: 'meta'}, 'read: ' + l.read + (l.audit_findings ? ' · audit: ' + l.audit_findings + ' findings on this paper upheld by a second model' : ''))),
     el('p', {}, l.statement), el('blockquote', {}, l.quote),
     el('div', {}, 'Paper: ', link(l.paper_url, l.paper_title)),
     el('div', {}, 'Problem (' + l.problem_kind + '): ', link(l.problem_url, l.problem_title)),
@@ -99,7 +99,8 @@ const claims = v => searchable(v, 'Search claims', ['any kind', 'result', 'open_
   const rows = (await get('claims', {q, kind: k, limit: 100})).filter(c => (!k || c.kind === k) && has(q, c.statement));
   return [...rows.map(c => el('div', {class: 'card'},
     el('div', {}, el('span', {class: 'tag'}, c.kind), el('span', {class: 'meta'}, 'would be settled by ' + c.settles_by + ' · read: ' + c.read + (c.second_reader ? ' · second reader: ' + c.second_reader : ''))),
-    el('p', {}, c.statement), el('blockquote', {}, c.quote), el('div', {}, link(c.paper_url, c.paper_title)))), ...more(rows, 100)];
+    el('p', {}, c.statement), el('blockquote', {}, c.quote), el('div', {}, link(c.paper_url, c.paper_title)),
+    ...(c.audit || []).filter(f => f.status === 'confirmed').map(f => el('div', {class: 'meta'}, 'Audit' + (f.near ? ', near this claim' : '') + ' (' + f.severity + ', upheld by a second model): ' + f.explanation)))), ...more(rows, 100)];
 });
 const table = (heads, rows) => el('div', {class: 'card scroll'}, el('table', {}, el('tr', {}, ...heads.map(h => el('th', {}, h))), ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {}, c))))));
 const papers = v => searchable(v, 'Search paper titles', ['queued for reading', 'all held'], async (q, which) => {

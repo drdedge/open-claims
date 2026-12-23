@@ -7,7 +7,11 @@ Early and untested on real data. A link is a lead for a person to check, not a v
 ## How it works
 Agents never touch the database. They lease a job over HTTP, answer it, and send the result back.
 
-0. **shortlist**: code compares each new title and abstract with the problem list. Only shortlisted papers are fetched in full from arXiv or Zenodo.
+0. **choose**: topic, licence and budget decide which papers are fetched in full. A likely match with a listed problem only raises priority.
+1a. **audit**: every paper is checked before anything is taken from it. Published corrections and retractions (Europe PMC), free text checks from
+   [science-audit](https://github.com/marcusbuffett/science-audit) (MIT), and a model reading for concrete problems. A finding stays `unconfirmed`
+   until a model from another company has tried to disprove it (job `disprove`). Source-data, figure and code checks are **not built yet**, and
+   each paper records that they did not run. Unconfirmed findings are not on the dashboard or in `results/`.
 1. **extract**: up to five claims from the paper. A claim is refused unless its quote is literally in the text.
 2. **match**: code, not a model. Shared rare words between a claim and the problem list.
 3. **judge**: does the claim solve, disprove, partly answer or only mention the problem?
@@ -23,6 +27,9 @@ The problem list comes from [Left to Solve](https://lefttosolve.com)'s public AP
 ## Agents and the dashboard
 Agents: [AGENTS.md](AGENTS.md) (MCP server, skill, command line). People: the server's front page shows progress and what is in the database.
 
+Outsiders: [docs/contribute.md](docs/contribute.md) lets another person's agent do jobs with a limited token
+(`deploy/contributor.sh add NAME`).
+
 ## Getting papers
     python -m app.harvest arxiv --since 2026-12-01 --set physics:physics:chem-ph --max 1000
 Sources: arxiv, zenodo, europepmc, biorxiv, medrxiv. All requests share one rate limit per provider, back off when told to,
@@ -34,8 +41,8 @@ and a stopped harvest carries on where it left off.
     python -m app.db
     python -m loaders.load problems
     python -m loaders.load pool pool.sqlite.gz     # SQLite table `item`: source,id,doi,title,abstract,date,licence,url,arxiv_cat,oa_topic
-    python -m loaders.load enqueue --limit 100    # shortlisted papers, fetched in full, about 3 seconds each
-    python -m loaders.load enqueue --limit 20 --all   # every paper, no shortlist
+    python -m loaders.load enqueue --limit 100    # newest papers, fetched in full (about 3 seconds each), audit first
+    python -m loaders.load enqueue --limit 20 --open-only --topics physics
     uvicorn app.api:app
     PIPELINE_URL=http://127.0.0.1:8000 AGENT_TOKEN=some-long-secret python -m worker.worker --max-jobs 20 --max-usd 1
 

@@ -3,6 +3,7 @@ import hashlib, json, os, re, secrets
 from psycopg.types.json import Jsonb
 from .match import add_problem
 from .prompts import PROMPTS
+from .audit import scan, family
 
 MAX_ATTEMPTS = 3
 
@@ -18,7 +19,9 @@ def enqueue(db, kind, key, payload, priority=0):
                    (kind, key, Jsonb(payload), priority)).fetchone()
     return r and r['id']
 
-def lease(db, agent, kinds, n=1, seconds=600):
+OPEN_LICENCE = '(creativecommons|^cc[- 0])'
+
+def lease(db, agent, kinds, n=1, seconds=600, open_only=False):
     token = secrets.token_hex(16)
     if month_spend(db) >= float(os.environ.get('MAX_MODEL_USD', '30')): return []   # the monthly stop
     with db.transaction():
@@ -26,8 +29,9 @@ def lease(db, agent, kinds, n=1, seconds=600):
         return db.execute("""update job set status='leased', lease_token=%s, leased_by=%s, attempts=attempts+1,
               expires_at=now()+make_interval(secs=>%s)
             where id in (select id from job where kind=any(%s) and (status='queued' or (status='leased' and expires_at<now()))
+                         and (not %s or payload->>'paper' in (select id from paper where lower(coalesce(licence,'')) ~ %s))
                          order by priority desc, id for update skip locked limit %s)
-            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, list(kinds), n)).fetchall()
+            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, list(kinds), open_only, OPEN_LICENCE, n)).fetchall()
 
 def month_spend(db):
     r = db.execute("select usd from spend where month=to_char(now(),'YYYY-MM')").fetchone()
@@ -79,24 +83,58 @@ def fail(db, job_id, token, error):
 def need(cond, msg):
     if not cond: raise Refused(msg)
 
-def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
-    """Store a claim only if its quote is literally in the passage. Offsets are computed here, in UTF-8 bytes."""
-    need(c.get('quote') and c.get('statement'), 'empty quote or statement')
-    if len(c['quote'].split()) < 5: event(db, 'quote_rejected', paper_id, quote=c['quote'][:200], model=model); return None
-    quote = c['quote']
-    if quote not in text:          # PDF text breaks lines anywhere: let any run of spaces or newlines stand for another
+def locate(quote, text):
+    """(quote as it stands in the text, start, end) in UTF-8 bytes, or None. PDF text breaks lines anywhere,
+    so any run of spaces or newlines may stand for another."""
+    if quote not in text:
         m = re.search(r'\s+'.join(map(re.escape, quote.split())), text) if quote.split() else None
         if m: quote = m.group(0)
     raw, q = text.encode(), quote.encode()
     start = raw.find(q)
-    if start < 0: event(db, 'quote_rejected', paper_id, quote=c['quote'][:200], model=model); return None
+    return None if start < 0 or not q else (quote, start, start + len(q))
+
+def add_finding(db, paper_id, passage_sha, at, category, severity, explanation, detector):
+    quote, start, end = at or ('', None, None)
+    db.execute("""insert into finding(paper_id,passage_sha256,start_byte,end_byte,quote,category,severity,explanation,detector)
+                  values(%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing""",
+               (paper_id, passage_sha, start, end, quote, category, severity, explanation, detector))
+
+def on_audit(db, p, result, model):
+    found = result['findings']
+    need(len(found) <= 5, 'at most 5 findings')
+    text = db.execute('select text from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['text']
+    rejected = 0
+    ran = lambda name, outcome: db.execute("""insert into audit_run(paper_id,check_name,outcome) values(%s,%s,%s)
+              on conflict(paper_id,check_name) do update set outcome=excluded.outcome, created_at=now()""", (p['paper'], name, outcome))
+    for x in found:
+        at = locate(x['quote'], text) if len(x['quote'].split()) >= 5 else None
+        if not at: rejected += 1; event(db, 'quote_rejected', p['paper'], quote=x['quote'][:200], model=model); continue
+        add_finding(db, p['paper'], p['passage_sha256'], at, x['category'], x['severity'], x['explanation'], model)
+    for category, severity, quote, explanation in scan(text):
+        add_finding(db, p['paper'], p['passage_sha256'], locate(quote, text) if quote else None, category, severity, explanation, 'science-audit')
+    level = db.execute('select level from passage where sha256=%s', (p['passage_sha256'],)).fetchone()['level']
+    ran('text_scanners', 'ran'); ran('model_reading', f'ran on {level} ({model})')
+    for name in ('source_data_files', 'figures', 'code_and_data'): ran(name, 'not run')
+    for f in db.execute("select id from finding where paper_id=%s and status='unconfirmed'", (p['paper'],)).fetchall():
+        enqueue(db, 'disprove', str(f['id']), {**p, 'finding_id': f['id']}, 1)
+    job = db.execute("select priority from job where kind='audit' and payload->>'paper'=%s", (p['paper'],)).fetchone()
+    enqueue(db, 'extract', p['passage_sha256'] + ':extract-v3', p, job['priority'] if job else 0)      # facts come after the audit
+    return {'findings': len(found) - rejected, 'rejected': rejected}
+
+def add_claim(db, paper_id, passage_sha, text, c, model, prompt):
+    """Store a claim only if its quote is literally in the passage. Offsets are computed here, in UTF-8 bytes."""
+    need(c.get('quote') and c.get('statement'), 'empty quote or statement')
+    if len(c['quote'].split()) < 5: event(db, 'quote_rejected', paper_id, quote=c['quote'][:200], model=model); return None
+    at = locate(c['quote'], text)
+    if not at: event(db, 'quote_rejected', paper_id, quote=c['quote'][:200], model=model); return None
+    quote, start, end = at
     need(c.get('kind') in ('result', 'open_question'), 'bad kind')
     need(c.get('settles_by') in ('proof', 'computation', 'experiment'), 'bad settles_by')
-    rec = {'paper': paper_id, 'passage_sha256': passage_sha, 'start': start, 'end': start + len(q), 'kind': c['kind']}
+    rec = {'paper': paper_id, 'passage_sha256': passage_sha, 'start': start, 'end': end, 'kind': c['kind']}
     sha = hashlib.sha256(json.dumps(rec, sort_keys=True).encode()).hexdigest()
     r = db.execute("""insert into claim(sha256,paper_id,passage_sha256,start_byte,end_byte,quote,kind,statement,settles_by,reader_model,reader_prompt)
           values(%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s) on conflict do nothing returning sha256""",
-          (sha, paper_id, passage_sha, start, start + len(q), quote, c['kind'], c['statement'], c['settles_by'], model, prompt)).fetchone()
+          (sha, paper_id, passage_sha, start, end, quote, c['kind'], c['statement'], c['settles_by'], model, prompt)).fetchone()
     if r and c['kind'] == 'open_question':       # a question a paper leaves open is something later papers can answer
         p = db.execute('select url, topics from paper where id=%s', (paper_id,)).fetchone()
         add_problem(db, 'q:' + sha[:16], 'paper', c['statement'][:300], c['statement'] + '\n\nQuoted: ' + quote, p['topics'], p['url'] or '', False)
@@ -137,14 +175,27 @@ def on_verify(db, p, result, model):
                (p['link_id'], result['verdict'], str(result.get('reason', ''))[:2000], model))
     return {}
 
-HANDLERS = {'extract': on_extract, 'judge': on_judge, 'confirm': on_confirm, 'verify': on_verify}
+def on_disprove(db, p, result, model):
+    verdict = result.get('verdict')
+    need(verdict in ('stands', 'disproved', 'cannot_tell'), 'bad verdict')
+    f = db.execute('select detector from finding where id=%s', (p['finding_id'],)).fetchone()
+    need(family(model) != family(f['detector']), 'a finding is checked by a model from a different company than the one that made it')
+    status = {'stands': 'confirmed', 'disproved': 'dismissed'}.get(verdict, 'unconfirmed')
+    db.execute('update finding set status=%s, checker=%s, check_reason=%s where id=%s',
+               (status, model, str(result.get('reason', ''))[:2000], p['finding_id']))
+    return {}
+
+HANDLERS = {'audit': on_audit, 'disprove': on_disprove, 'extract': on_extract, 'judge': on_judge, 'confirm': on_confirm, 'verify': on_verify}
 
 def inputs(db, job):
     """What the agent is shown. A confirm reader never sees the first reader's reasoning."""
     k, p = job['kind'], job['payload']
     one = lambda q, *a: db.execute(q, a).fetchone()
-    if k == 'extract':
+    if k in ('audit', 'extract'):
         return {'passage': one('select text from passage where sha256=%s', p['passage_sha256'])['text']}
+    if k == 'disprove':
+        f = one('select f.quote, f.explanation, s.text from finding f join passage s on s.sha256=f.passage_sha256 where f.id=%s', p['finding_id'])
+        return {'passage': f['text'], 'quote': f['quote'], 'finding': f['explanation']}
     if k == 'confirm':
         r = one('select c.statement, s.text from claim c join passage s on s.sha256=c.passage_sha256 where c.sha256=%s', p['claim_sha256'])
         return {'passage': r['text'], 'claim': r['statement']}

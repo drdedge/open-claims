@@ -49,7 +49,8 @@ done
 if ! secret read-token; then
   T=$(openssl rand -hex 24); printf '%s' "$T" | put read-token; printf 'viewer:%s' "$T" | put read-tokens; unset T
 fi
-for s in database-url agent-token agent-tokens read-token read-tokens; do
+secret contrib-tokens || printf 'none:' | put contrib-tokens      # outsiders are added by deploy/contributor.sh
+for s in database-url agent-token agent-tokens read-token read-tokens contrib-tokens; do
   g secrets add-iam-policy-binding $s --member="serviceAccount:$SA" --role=roles/secretmanager.secretAccessor >/dev/null
 done
 g storage buckets describe "gs://$BUCKET" >/dev/null 2>&1 ||
@@ -67,7 +68,7 @@ g builds submit --tag "$IMAGE" .
 
 g run deploy $SVC --image="$IMAGE" --region=$REGION --service-account="$SA" --allow-unauthenticated \
   --min-instances=0 --max-instances=1 --cpu=0.25 --memory=256Mi --concurrency=1 --execution-environment=gen1 --cpu-throttling --timeout=60 \
-  --add-cloudsql-instances="$CONN" --set-secrets=DATABASE_URL=database-url:latest,AGENT_TOKENS=agent-tokens:latest,READ_TOKENS=read-tokens:latest \
+  --add-cloudsql-instances="$CONN" --set-secrets=DATABASE_URL=database-url:latest,AGENT_TOKENS=agent-tokens:latest,READ_TOKENS=read-tokens:latest,CONTRIB_TOKENS=contrib-tokens:latest \
   --set-env-vars=MAX_MODEL_USD=$MAX_MODEL_USD
 
 # The loader. Run with:  gcloud run jobs execute claims-load --args=-m,loaders.load,problems

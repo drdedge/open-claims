@@ -19,7 +19,20 @@ def agent(token: str, read=False):
     for pair in os.environ.get('AGENT_TOKENS', '').split(',') + (os.environ.get('READ_TOKENS', '').split(',') if read else []):
         name, _, secret = pair.partition(':')
         if secret and hmac.compare_digest(secret.encode(), token.encode()): return name
+    if read and contributor(token): return contributor(token)
     raise HTTPException(401, 'unknown agent token')
+
+CONTRIB_KINDS, CONTRIB_OPEN, CONTRIB_DAILY = {'audit', 'disprove', 'extract'}, 3, 200
+
+def contributor(token):
+    """CONTRIB_TOKENS are for outsiders: audit and extract jobs on openly licensed papers only, a few at a time,
+    a daily cap, and nothing they say about money counts. Returns "contrib:name" or None."""
+    for pair in os.environ.get('CONTRIB_TOKENS', '').split(','):
+        name, _, secret = pair.partition(':')
+        if secret and hmac.compare_digest(secret.encode(), token.encode()): return 'contrib:' + name
+
+def worker_or_contributor(token):
+    return contributor(token) or agent(token)
 
 @app.exception_handler(store.Refused)
 def refused(_: Request, e: store.Refused): return JSONResponse({'error': str(e)}, status_code=e.status)
@@ -42,29 +55,36 @@ class Failure(BaseModel):
 
 @app.post('/jobs/lease')
 def lease(body: Lease, x_agent_token: str = Header('')):
-    name = agent(x_agent_token)
+    name = worker_or_contributor(x_agent_token)
+    outsider = name.startswith('contrib:')
+    if outsider and not set(body.kinds) <= CONTRIB_KINDS: raise HTTPException(403, 'a contributor token takes audit, disprove and extract jobs only')
     with database.connect() as db:
-        jobs = store.lease(db, name, body.kinds, body.n, body.seconds)
+        if outsider:
+            held = db.execute("""select count(*) filter (where status='leased' and expires_at>now()) holding,
+                  count(*) filter (where status='done' and done_at>now()-interval '1 day') today from job where leased_by=%s""", (name,)).fetchone()
+            if held['holding'] >= CONTRIB_OPEN or held['today'] >= CONTRIB_DAILY:
+                raise HTTPException(429, 'contributor limit: 3 jobs held at once, 200 finished a day')
+        jobs = store.lease(db, name, body.kinds, 1 if outsider else body.n, body.seconds, open_only=outsider)
         return [{**j, 'not_model': j['payload'].get('not_model'), 'inputs': store.inputs(db, j),
                  'instructions': PROMPTS[j['kind']][1], 'schema': PROMPTS[j['kind']][2]} for j in jobs]
 
 @app.post('/jobs/{job_id}/heartbeat')
 def heartbeat(job_id: int, body: Beat, x_agent_token: str = Header('')):
-    agent(x_agent_token)
+    worker_or_contributor(x_agent_token)
     with database.connect() as db: return {'expires_at': store.heartbeat(db, job_id, body.lease_token)}
 
 @app.post('/jobs/{job_id}/result')
 def result(job_id: int, body: Result, x_agent_token: str = Header('')):
-    agent(x_agent_token)
+    name = worker_or_contributor(x_agent_token)
     with database.connect() as db:
-        store.add_spend(db, body.cost_usd)
+        if not name.startswith('contrib:'): store.add_spend(db, body.cost_usd)
         return store.complete(db, job_id, body.lease_token, body.result, body.model)
 
 @app.post('/jobs/{job_id}/fail')
 def failed(job_id: int, body: Failure, x_agent_token: str = Header('')):
-    agent(x_agent_token)
+    name = worker_or_contributor(x_agent_token)
     with database.connect() as db:
-        store.add_spend(db, body.cost_usd)
+        if not name.startswith('contrib:'): store.add_spend(db, body.cost_usd)
         return {'status': store.fail(db, job_id, body.lease_token, body.error)}
 
 @app.get('/changes')
@@ -83,6 +103,7 @@ def like(q): return '%' + q.replace('\\', '\\\\').replace('%', '\\%').replace('_
 # Full paper text is never served: quotes, statements and links only.
 LINKS = """select l.id, l.status, l.relation, l.reason, l.judge_model, c.statement, c.quote, s.level read, p.id paper, p.title paper_title,
       p.url paper_url, p.topics, pr.id problem, pr.kind problem_kind, pr.title problem_title, pr.url problem_url,
+      (select count(*) from finding f where f.paper_id=p.id and f.severity<>'low' and f.status='confirmed') audit_findings,
       (select v.reason from link_check v where v.link_id=l.id order by v.id desc limit 1) check_reason
     from link_status l join claim c on c.sha256=l.claim_sha256 join passage s on s.sha256=c.passage_sha256
       join paper p on p.id=c.paper_id join problem pr on pr.id=l.problem_id"""
@@ -94,21 +115,30 @@ def links(status: str = 'accepted', topic: str = '', limit: int = 500, offset: i
 
 @app.get('/claims')
 def claims(q: str = '', kind: str = '', paper: str = '', limit: int = 100, offset: int = 0, x_agent_token: str = Header('')):
+    """audit: findings on the claim's paper that were not disproved; "near" means within 3000 bytes of the claim.
+    Outside contributors see none of them."""
     return rows(x_agent_token, """select c.sha256, c.kind, c.statement, c.quote, c.settles_by, c.reader_model, p.id paper, p.title paper_title,
-          p.url paper_url, s.level read, (select k.verdict from claim_check k where k.claim_sha256=c.sha256 order by k.id desc limit 1) second_reader
+          p.url paper_url, s.level read,
+          (select coalesce(json_agg(json_build_object('severity', f.severity, 'category', f.category, 'explanation', f.explanation,
+              'by', f.detector, 'status', f.status, 'near', f.passage_sha256=c.passage_sha256 and f.start_byte is not null
+                  and f.start_byte < c.end_byte+3000 and f.end_byte > c.start_byte-3000) order by f.id), '[]') from finding f where f.paper_id=p.id and f.status<>'dismissed' and not %s) audit,
+          (select k.verdict from claim_check k where k.claim_sha256=c.sha256 order by k.id desc limit 1) second_reader
         from claim c join paper p on p.id=c.paper_id join passage s on s.sha256=c.passage_sha256
         where (%s='' or c.statement ilike %s) and (%s='' or c.kind=%s) and (%s='' or p.id=%s)
-        order by c.created_at desc, c.sha256 limit %s offset %s""", (q, like(q), kind, kind, paper, paper, *page(limit, offset)))
+        order by c.created_at desc, c.sha256 limit %s offset %s""", (bool(contributor(x_agent_token)), q, like(q), kind, kind, paper, paper, *page(limit, offset)))
 
 @app.get('/papers')
 def papers(q: str = '', read: bool = False, limit: int = 100, offset: int = 0, x_agent_token: str = Header('')):
     """read=true lists only papers that have been queued for reading."""
     return rows(x_agent_token, """select p.id, p.source, p.title, p.date, p.licence, p.url, p.topics,
           (select count(*) from claim c where c.paper_id=p.id) claims,
-          (select s.level from job j join passage s on s.sha256=j.payload->>'passage_sha256' where j.kind='extract' and j.payload->>'paper'=p.id limit 1) read,
+          (select s.level from job j join passage s on s.sha256=j.payload->>'passage_sha256' where j.kind in ('audit','extract') and j.payload->>'paper'=p.id limit 1) read,
+          (select j.status from job j where j.kind='audit' and j.payload->>'paper'=p.id limit 1) audit_job,
+          (select count(*) from finding f where f.paper_id=p.id and f.status='confirmed') confirmed_findings,
+          (select json_object_agg(r.check_name, r.outcome) from audit_run r where r.paper_id=p.id) checks,
           (select j.status from job j where j.kind='extract' and j.payload->>'paper'=p.id limit 1) extract_job
         from paper p where (%s='' or p.title ilike %s)
-          and (not %s or p.id in (select payload->>'paper' from job where kind='extract'))
+          and (not %s or p.id in (select payload->>'paper' from job where kind in ('audit','extract')))
         order by claims desc, p.date desc nulls last, p.id limit %s offset %s""", (q, like(q), read, *page(limit, offset)))
 
 @app.get('/problems')
@@ -124,7 +154,7 @@ def stats(x_agent_token: str = Header('')):
     with database.connect() as db:
         q = lambda sql: db.execute(sql).fetchall()
         return {'model_usd_this_month': store.month_spend(db), 'jobs': q('select kind,status,count(*) from job group by 1,2 order by 1,2'),
-                **{t: q(f'select count(*) c from {t}')[0]['c'] for t in ('paper', 'claim', 'problem', 'link')},
+                **{t: q(f'select count(*) c from {t}')[0]['c'] for t in ('paper', 'claim', 'problem', 'link', 'finding')},
                 'papers_by_source': q('select source, count(*) from paper group by 1 order by 2 desc'),
                 'read_by_level': q("""select s.level, count(*) from job j join passage s on s.sha256=j.payload->>'passage_sha256'
                       where j.kind='extract' and j.status='done' group by 1 order by 1"""),

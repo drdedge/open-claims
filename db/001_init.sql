@@ -36,12 +36,23 @@ create table if not exists link_check(
 create table if not exists human_label(link_id bigint primary key references link(id), correct boolean not null, note text,
   labelled_at timestamptz not null default now());
 create table if not exists job(
-  id bigserial primary key, kind text not null check (kind in ('extract','confirm','judge','verify')),
+  id bigserial primary key, kind text not null check (kind in ('audit','disprove','extract','confirm','judge','verify')),
   key text not null, payload jsonb not null, priority real not null default 0,
   status text not null default 'queued' check (status in ('queued','leased','done','failed')),
   attempts int not null default 0, lease_token text, leased_by text, expires_at timestamptz,
   result jsonb, error text, cost_usd real not null default 0, created_at timestamptz not null default now(), done_at timestamptz,
   unique(kind, key));
+alter table job drop constraint if exists job_kind_check;      -- audit arrived after the first databases were made
+alter table job add constraint job_kind_check check (kind in ('audit','disprove','extract','confirm','judge','verify'));
+create table if not exists finding(           -- what an audit noticed; a lead, not a verdict
+  id bigserial primary key, paper_id text not null references paper(id), passage_sha256 text not null references passage(sha256),
+  start_byte int, end_byte int, quote text not null default '', category text not null,
+  severity text not null check (severity in ('high','medium','low')), explanation text not null, detector text not null,
+  status text not null default 'unconfirmed' check (status in ('unconfirmed','confirmed','dismissed')), checker text, check_reason text,
+  created_at timestamptz not null default now(), unique(paper_id, detector, category, quote));
+create table if not exists audit_run(         -- which checks ran: "no findings" is not the same as a sound paper
+  paper_id text not null references paper(id), check_name text not null, outcome text not null,
+  created_at timestamptz not null default now(), primary key(paper_id, check_name));
 create table if not exists provider_gate(provider text primary key, next_at timestamptz not null);
 create table if not exists harvest_state(key text primary key, token text, done boolean not null default false);
 create table if not exists spend(month text primary key, usd double precision not null default 0);

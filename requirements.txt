@@ -5,3 +5,5 @@ anthropic[vertex]
 beautifulsoup4
 pypdf
 mcp>=2
+lxml
+requests

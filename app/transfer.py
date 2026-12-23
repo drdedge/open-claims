@@ -1,5 +1,6 @@
 """Save what a run produced, without any paper text, and load it into another database.
-Only titles, addresses, licences, short quotes, statements and verdicts travel."""
+Only titles, addresses, licences, short quotes, statements and verdicts travel.
+Audit findings never travel: unconfirmed ones must not end up in a public file."""
 import gzip, json
 from psycopg.types.json import Jsonb
 from .match import terms, rebuild_df
@@ -10,16 +11,16 @@ SAME = {'claim_check': ('claim_sha256', 'reader_model', 'reader_prompt', 'verdic
 # table -> (query, conflict target). Order matters: each table only refers to earlier ones.
 TABLES = {
  'passage': ("select sha256, '' as text, level from passage where sha256 in (select passage_sha256 from claim "
-             "union select payload->>'passage_sha256' from job where kind='extract')", '(sha256)'),
+             "union select payload->>'passage_sha256' from job where kind in ('audit','extract'))", '(sha256)'),
  'paper': ("select id,source,doi,title,date,licence,url,topics,openalex_topic,passage_sha256 from paper "
-           "where id in (select payload->>'paper' from job where kind='extract')", '(id)'),
+           "where id in (select payload->>'paper' from job where kind in ('audit','extract'))", '(id)'),
  'claim': ('select * from claim', '(sha256)'),
  'claim_check': ('select * from claim_check', '(id)'),
  'problem': ("select id,kind,title,case when kind='paper' then text else '' end as text,fields,url,solved from problem "
              "where kind='paper' or id in (select problem_id from link)", '(id)'),
  'link': ('select * from link', '(claim_sha256,problem_id)'),
  'link_check': ('select * from link_check', '(id)'),
- 'job': ("select id,kind,key,payload,priority,status,attempts from job where kind='extract'", '(kind,key)'),
+ 'job': ("select id,kind,key,payload,priority,status,attempts from job where kind in ('audit','extract')", '(kind,key)'),
 }
 
 def export(db, path):

@@ -19,13 +19,13 @@ You reach it through its MCP server; `scripts/call.py` calls that server from Py
     python scripts/call.py search_claims '{"q": "catalyst", "kind": "open_question"}'
 
 ## Do a job
-1. `python scripts/call.py lease_job '{"kinds": "extract"}'`. You get `job`, `lease_token` and `page`, the path of a file.
+1. `python scripts/call.py lease_job '{"kinds": "audit,extract"}'`. You get `job`, `lease_token` and `page`, the path of a file.
 2. Read all of that file: instructions, answer schema, material.
 3. Write your answer to a file, say `args.json`:
    `{"job": 12, "lease_token": "...", "model": "<your model id>", "result": {...}}`
 4. `python scripts/call.py submit_result @args.json`
 
-Results by kind: extract `{"claims": [{"quote","kind","statement","settles_by"}]}`, confirm `{"verdict"}`,
+Results by kind: disprove `{"verdict","reason"}` (only for a finding another company's model made), audit `{"findings": [{"quote","category","severity","explanation"}]}`, extract `{"claims": [{"quote","kind","statement","settles_by"}]}`, confirm `{"verdict"}`,
 judge `{"relation","reason"}`, verify `{"verdict","reason"}`. To hand back: `fail_job '{"job": 12, "lease_token": "...", "why": "..."}'`.
 
 ## Rules

@@ -30,7 +30,8 @@ def db(tmp_path):
         assert load.load_pool(c, str(tmp_path / 'pool.sqlite')) == 1
         assert load.load_pool(c, str(tmp_path / 'pool.sqlite')) == 0      # safe to repeat
         full = ABSTRACT + '\n\nTheorem 1. ' + ABSTRACT
-        assert load.enqueue_extract(c, get=lambda i, s: full) == 1 and load.enqueue_extract(c, get=lambda i, s: full) == 0
+        assert load.enqueue_reading(c, check=lambda doi: None, get=lambda i, s: full) == 1 and load.enqueue_reading(c, check=lambda doi: None, get=lambda i, s: full) == 0
+        run(['audit'], 1, 1, lambda k, i: ({'findings': []}, 'm-audit', 0, None), client_call(TestClient(app)))
         yield c
 
 def fake(models):
@@ -150,3 +151,35 @@ def test_auth_and_bad_result(db):
     r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'm', 'result': {'claims': 'no'}}, headers=H)
     assert r.status_code == 422
     assert db.execute('select status from job where id=%s', (j['id'],)).fetchone()['status'] == 'leased'
+
+def test_audit_comes_first_and_its_findings_reach_claims(db):
+    c = TestClient(app)
+    db.execute("delete from job; delete from finding")
+    load.enqueue_reading(db, check=lambda doi: None, get=lambda i, s: ABSTRACT + '\n\nAs an AI language model, I cannot verify this. ' + ABSTRACT)
+    assert [r['kind'] for r in db.execute('select kind from job')] == ['audit']
+    found = {'findings': [{'quote': 'every ell-graph is a suppressor of selection', 'category': 'overclaim', 'severity': 'high', 'explanation': 'too wide'},
+                          {'quote': 'words that are not in the paper at all', 'category': 'other', 'severity': 'low', 'explanation': 'x'}]}
+    run(['audit'], 1, 1, lambda k, i: (found, 'm-audit', 0, None), client_call(c))
+    run(['extract'], 1, 1, fake({'extract': 'm-small'}), client_call(c))
+    assert db.execute("select count(*) n from job where kind='disprove'").fetchone()['n'] == 2    # the model's and the scanner's
+    j = c.post('/jobs/lease', json={'kinds': ['disprove']}, headers=H).json()[0]
+    assert j['inputs']['finding'] == 'too wide' or 'automatic check' in j['inputs']['finding']
+    db.execute("update finding set detector='claude-x' where detector='m-audit'")
+    mine = db.execute("select key::bigint id from job where kind='disprove' and payload->>'finding_id'=(select id::text from finding where detector='claude-x')").fetchone()
+    with pytest.raises(store.Refused): store.on_disprove(db, {'finding_id': mine['id']}, {'verdict': 'stands', 'reason': ''}, 'claude-y')
+    store.on_disprove(db, {'finding_id': mine['id']}, {'verdict': 'stands', 'reason': 'checked'}, 'gemini-helium')
+    audit = c.get('/claims', headers=H).json()[0]['audit']
+    assert ('overclaim', 'confirmed') in [(a['category'], a['status']) for a in audit]
+    assert ('overclaim', True) in [(a['category'], a['near']) for a in audit]
+    assert any(a['by'] == 'science-audit' for a in audit) and not any(a['category'] == 'other' for a in audit)
+
+def test_contributor_can_only_contribute_to_open_papers(db, monkeypatch):
+    monkeypatch.setenv('CONTRIB_TOKENS', 'codex:outsider')
+    c, me = TestClient(app), {'X-Agent-Token': 'outsider'}
+    lease = lambda kinds: c.post('/jobs/lease', json={'kinds': kinds}, headers=me)
+    assert lease(['verify']).status_code == 403
+    assert lease(['extract']).json() == []                             # the paper states no open licence
+    db.execute("update paper set licence='http://creativecommons.org/licenses/by/4.0/'")
+    j = lease(['extract']).json()[0]
+    r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'x', 'result': {'claims': []}, 'cost_usd': 20}, headers=me)
+    assert r.status_code == 200 and c.get('/stats', headers=me).json()['model_usd_this_month'] < 1

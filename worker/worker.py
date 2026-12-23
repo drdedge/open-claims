@@ -3,7 +3,7 @@ usage: worker.py --kinds extract,judge --max-jobs 50 --max-usd 2"""
 import argparse, json, os, sys, urllib.request, urllib.error
 
 # kind: (model, $ per million input tokens, $ per million output tokens)
-MODELS = {'extract': ('claude-haiku-5-5', 0.10, 0.50), 'confirm': ('claude-sonnet-5-6', 2.0, 10.0),
+MODELS = {'audit': ('claude-sonnet-5-6', 2.0, 10.0), 'disprove': ('claude-opus-5-6', 4.0, 20.0), 'extract': ('claude-haiku-5-5', 0.10, 0.50), 'confirm': ('claude-sonnet-5-6', 2.0, 10.0),
           'judge': ('claude-sonnet-5-6', 2.0, 10.0), 'verify': ('claude-opus-5-6', 4.0, 20.0)}
 
 def render(kind, i):
@@ -11,6 +11,7 @@ def render(kind, i):
     parts = [f'<paper>\n{i["passage"]}\n</paper>']
     if 'claim' in i: parts.append(f'Claim: {i["claim"]}')
     if 'quote' in i: parts.append(f'Quote: {i["quote"]}')
+    if 'finding' in i: parts.append(f'Finding: {i["finding"]}')
     if 'problem' in i: parts.append(f'<problem>\n{i["problem_title"]}\n\n{i["problem"]}\n</problem>')
     if 'relation' in i: parts.append(f'Relation given: {i["relation"]}')
     return '\n\n'.join(parts)
@@ -60,7 +61,7 @@ def run(kinds, max_jobs, max_usd, answer, call=http):
     return done, spent
 
 if __name__ == '__main__':
-    ap = argparse.ArgumentParser(); ap.add_argument('--kinds', default='extract,judge,confirm,verify')
+    ap = argparse.ArgumentParser(); ap.add_argument('--kinds', default='audit,extract,judge,confirm,verify')
     ap.add_argument('--max-jobs', type=int, default=20); ap.add_argument('--max-usd', type=float, default=1.0); a = ap.parse_args()
     import anthropic
     if os.environ.get('CLOUD_RUN_JOB'): os.environ['ID_TOKEN'] = cloud_run_token(os.environ['PIPELINE_URL'])

@@ -1,6 +1,6 @@
 """load.py pool <pool.sqlite[.gz]> [--limit N] [--source arxiv] | problems [--max N] | claims <claims.jsonl> <passages_dir> | enqueue [--limit N] [--all] | rematch | purge | export <file> | import <file> | add <zenodo record number>"""
 import argparse, gzip, hashlib, json, pathlib, shutil, sqlite3, tempfile
-from app import db as database, net, store, transfer
+from app import audit, db as database, net, store, transfer
 from app.match import add_problem, rebuild_df, match_claim, candidates
 from app.fulltext import full_text
 
@@ -62,7 +62,7 @@ def add_zenodo(db, record):
     p = db.execute('select title, passage_sha256 from paper where id=%s', (pid,)).fetchone()
     text = full_text(pid, 'zenodo', net.Gate(db))
     sha = add_passage(db, p['title'] + '\n\n' + text, 'full') if text else p['passage_sha256']
-    store.enqueue(db, 'extract', sha + ':extract-v3', {'paper': pid, 'passage_sha256': sha}, 1000)
+    store.enqueue(db, 'audit', sha + ':audit-v1', {'paper': pid, 'passage_sha256': sha}, 1000)
     return pid, 'full text' if text else 'abstract only'
 
 def fetch(url):
@@ -103,27 +103,36 @@ def load_claims(db, path, passages):
         if got: match_claim(db, got); ok += 1
     return ok, bad
 
-def enqueue_extract(db, limit=100, topic_prefixes=None, get=None, shortlist=True):
-    """Shortlist on title and abstract, then queue the full paper, newest first. shortlist=False takes every paper. topic_prefixes narrows by arXiv group."""
+def enqueue_reading(db, limit=100, topic_prefixes=None, get=None, open_only=False, check=None):
+    """Queue papers for full reading: audit first, facts after. Topic, licence and the budget (limit) choose them,
+    newest first. Resemblance to a listed problem only raises a paper's priority; it never keeps one out."""
     gate = net.Gate(db)
     get = get or (lambda i, s: full_text(i, s, gate))
-    rows = db.execute("""select p.id, p.source, p.url, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
+    check = check or (lambda doi: audit.notices(doi, gate))
+    rows = db.execute("""select p.id, p.doi, p.source, p.url, p.title, p.passage_sha256, p.fulltext_sha256, s.text from paper p join passage s on s.sha256=p.passage_sha256
           where (%s or exists(select 1 from unnest(p.topics) t where split_part(t,'.',1)=any(%s)))
-          and not exists(select 1 from job j where j.kind='extract' and j.payload->>'paper'=p.id)
-          order by p.date desc nulls last""", (not topic_prefixes, list(topic_prefixes or []))).fetchall()
-    n = full = 0
+          and (not %s or lower(coalesce(p.licence,'')) ~ %s)
+          and not exists(select 1 from job j where j.kind in ('audit','extract') and j.payload->>'paper'=p.id)
+          order by p.date desc nulls last limit %s""",
+          (not topic_prefixes, list(topic_prefixes or []), open_only, store.OPEN_LICENCE, limit)).fetchall()
+    full = 0
     for r in rows:
-        if n >= limit: break
-        found = candidates(db, r['text'], k=1) if shortlist else [{'score': 0}]
-        if not found: continue
+        found = candidates(db, r['text'], k=1)
         held = r['fulltext_sha256']
         # a Europe PMC paper is known by its DOI, and its full text by the PMC number in its address
         text = None if held else get(r['url'] if r['source'] == 'europepmc' else r['id'], r['source'])
         sha = held or (add_passage(db, r['title'] + '\n\n' + text, 'full') if text else r['passage_sha256'])
-        if store.enqueue(db, 'extract', sha + ':extract-v3', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score']):
-            n += 1; full += bool(held or text)
-    print(f'{n} papers queued, {full} with full text')
-    return n
+        store.enqueue(db, 'audit', sha + ':audit-v1', {'paper': r['id'], 'passage_sha256': sha}, found[0]['score'] if found else 0)
+        full += bool(held or text)
+        listed = check(r['doi'])          # a published correction or retraction is a fact, so it needs no second opinion
+        db.execute("""insert into audit_run(paper_id,check_name,outcome) values(%s,'corrections',%s) on conflict do nothing""",
+                   (r['id'], 'not checked' if listed is None else f'{len(listed)} listed by Europe PMC'))
+        for n in listed or []:
+            db.execute("""insert into finding(paper_id,passage_sha256,category,severity,explanation,detector,status)
+                  values(%s,%s,'notice',%s,%s,'europepmc','confirmed') on conflict do nothing""",
+                  (r['id'], sha, 'high' if 'retraction' in n.lower() else 'medium', 'Published notice. ' + n))
+    print(f'{len(rows)} papers queued for audit, {full} with full text')
+    return len(rows)
 
 def purge(db):
     """Once a paper's jobs are finished, drop full text whose licence is not an open one. Quotes and offsets stay."""
@@ -137,7 +146,7 @@ def purge(db):
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('what', choices=['pool', 'problems', 'claims', 'enqueue', 'rematch', 'purge', 'export', 'import', 'add']); ap.add_argument('paths', nargs='*')
     ap.add_argument('--limit', type=int, default=0); ap.add_argument('--max', type=int, default=0); ap.add_argument('--source')
-    ap.add_argument('--all', action='store_true', help='queue every paper, with no shortlist'); a = ap.parse_args()
+    ap.add_argument('--topics', help='arXiv groups, comma separated'); ap.add_argument('--open-only', action='store_true', help='openly licensed papers only'); a = ap.parse_args()
     with database.connect() as db:
         database.migrate(db)
         if a.what == 'pool': print('papers added', load_pool(db, a.paths[0], a.limit, a.source))
@@ -149,4 +158,4 @@ if __name__ == '__main__':
         elif a.what == 'import':
             for path in a.paths: print(path, transfer.import_(db, path))
         elif a.what == 'rematch': print('judge jobs considered', rematch(db))
-        else: enqueue_extract(db, a.limit or 100, **({'shortlist': False} if a.all else {}))
+        else: enqueue_reading(db, a.limit or 100, a.topics.split(',') if a.topics else None, open_only=a.open_only)

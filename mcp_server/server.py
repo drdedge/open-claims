@@ -35,7 +35,7 @@ def search_problems(q: str = '', kind: str = '', limit: int = 20) -> list[dict]:
     return api('/problems', q=q, kind=kind, limit=limit)
 
 @mcp.tool()
-def lease_job(kinds: str = 'extract,judge,confirm,verify') -> dict:
+def lease_job(kinds: str = 'audit,extract,judge,confirm,verify') -> dict:
     """Take one job. Returns instructions, an answer schema, the material, and a lease_token to send back."""
     jobs = api('/jobs/lease', {'kinds': kinds.split(','), 'n': 1, 'seconds': 1800})
     if not jobs: return {'job': None}

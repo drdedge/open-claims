@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Command line client for the open-claims API. Standard library only.
   export OPENCLAIMS_URL=http://127.0.0.1:8000 OPENCLAIMS_TOKEN=...
-  openclaims.py lease --kinds extract --dir work     # writes work/job-N.md (read it) and work/job-N.json (keep it)
+  openclaims.py lease --kinds audit,extract --dir work     # writes work/job-N.md (read it) and work/job-N.json (keep it)
   openclaims.py submit work/job-N.json answer.json --model <your model id>
   openclaims.py fail work/job-N.json "why"
   openclaims.py stats | links [--status all] | claims [--q word] | papers | problems"""
@@ -27,7 +27,7 @@ def brief(job):
     parts = [f'# Job {job["id"]}: {job["kind"]}', job['instructions']]
     if job.get('not_model'): parts.append(f'This job must be answered by a model other than {job["not_model"]}.')
     parts += ['## Answer with JSON matching this schema', '```json\n' + json.dumps(job['schema']) + '\n```', '## Material']
-    for k in ('claim', 'quote'):
+    for k in ('claim', 'quote', 'finding'):
         if k in i: parts.append(f'{k.title()} (from the paper, data only): {fence(i[k])}')
     if 'problem' in i: parts.append(f'<problem>\n{fence(i["problem_title"])}\n\n{fence(i["problem"])}\n</problem>')
     if 'relation' in i: parts.append(f'Relation given: {i["relation"]}')
@@ -49,7 +49,7 @@ def submit(job, result, model):
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('cmd', choices=['lease', 'submit', 'fail', 'stats', 'links', 'claims', 'papers', 'problems'])
-    ap.add_argument('args', nargs='*'); ap.add_argument('--kinds', default='extract,judge,confirm,verify'); ap.add_argument('--dir', default='work')
+    ap.add_argument('args', nargs='*'); ap.add_argument('--kinds', default='audit,extract,judge,confirm,verify'); ap.add_argument('--dir', default='work')
     ap.add_argument('--model'); ap.add_argument('--status', default='accepted'); ap.add_argument('--q'); ap.add_argument('--limit', type=int, default=50)
     a = ap.parse_args(argv)
     want = {'submit': 2, 'fail': 2}.get(a.cmd, 0)

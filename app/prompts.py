@@ -5,6 +5,21 @@ S = {'type': 'string'}
 def enum(*v): return {'type': 'string', 'enum': list(v)}
 
 PROMPTS = {
+ 'audit': ('audit-v1',
+   'Read the paper and report at most 5 concrete problems a reader could check: numbers that disagree between text, tables '
+   'or abstract; arithmetic or statistics errors; a conclusion stronger than the evidence shown; a missing control or check '
+   'that the conclusion depends on; a step in a proof that does not follow; machine-written text left in by mistake. '
+   'quote: exact characters copied from the passage, whole sentences. explanation: what is wrong, in one or two plain '
+   'sentences. severity "high": the headline result may not hold. Do not report style, typos or things you only suspect. '
+   'Zero findings is a valid and common answer.' + DATA,
+   obj(findings={'type': 'array', 'items': obj(quote=S, category=enum('numbers_disagree', 'arithmetic_or_statistics',
+       'overclaim', 'missing_check', 'proof_gap', 'machine_text', 'other'), severity=enum('high', 'medium', 'low'), explanation=S)})),
+ 'disprove': ('disprove-v1',
+   'Another model says the paper has the problem given as Finding, at the Quote. Try to show it is wrong: rounding, another '
+   'valid test or convention, an explanation elsewhere in the paper, a misreading of a table or of the quote. Do the sums '
+   'yourself. "stands": you tried and the problem is real and checkable from this text. "disproved": it is not a problem. '
+   '"cannot_tell": it needs material you do not have. Never suggest misconduct or intent.' + DATA,
+   obj(verdict=enum('stands', 'disproved', 'cannot_tell'), reason=S)),
  'extract': ('extract-v3',
    'The passage is a paper, or only its abstract. List at most 5 of its main claims that a later reader could check or build on. '
    'The first must be the headline result the abstract announces; then other findings of the paper itself, not background '
