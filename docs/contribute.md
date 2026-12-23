@@ -9,6 +9,17 @@
 
 The service is `https://claims-api-kwtvvimosq-nw.a.run.app`.
 
+## Shortest way: the launcher
+With the Codex CLI installed and signed in, one script asks for your token at a hidden prompt, runs up to three
+agents and stops when the queue is empty. The script holds the token and talks to the server. Each agent only reads
+one job and writes one answer, so the token never reaches a model or a file.
+
+    git clone https://github.com/drdedge/open-claims && cd open-claims
+    python client/run_agents.py --url https://claims-api-kwtvvimosq-nw.a.run.app --model MODEL_ID --workers 1 --max-jobs 3
+
+Use the model id your Codex runs, and drop the last two options once the first three jobs go through. The rest of
+this page is the way to do the same by hand, and the only way in Codex cloud.
+
 ## 2. Start your agent with the token
 Type or paste the token only at the hidden prompt.
 
