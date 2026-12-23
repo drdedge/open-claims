@@ -10,7 +10,7 @@ Agents never touch the database. They lease a job over HTTP, answer it, and send
 0. **choose**: topic, licence and budget decide which papers are fetched in full. A likely match with a listed problem only raises priority.
 1a. **audit**: every paper is checked before anything is taken from it. Published corrections and retractions (Europe PMC), free text checks from
    [science-audit](https://github.com/marcusbuffett/science-audit) (MIT), and a model reading for concrete problems. A finding stays `unconfirmed`
-   until a model from another company has tried to disprove it (job `disprove`). For Europe PMC papers the supplementary spreadsheets are fetched and run through the same project's source-data scanners.
+   until a model from another company has tried to disprove it (job `disprove`). A fresh session of the same company's model checks it first: its verdict is recorded apart and never confirms or dismisses a finding, and serious survivors go on to another company. For Europe PMC papers the supplementary spreadsheets are fetched and run through the same project's source-data scanners.
    Data and code the paper links to (Zenodo, Figshare, GitHub) are fetched within a size cap, their version and licence recorded,
    and described to the audit reader beside the paper. **Nothing from them is run.** Figure checks and re-running code are
    **not built yet**. Every paper records which checks ran. Unconfirmed findings are not on the dashboard or in `results/`.

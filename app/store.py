@@ -22,9 +22,10 @@ def enqueue(db, kind, key, payload, priority=0):
 
 OPEN_LICENCE = '(creativecommons|^cc[- 0])'
 
-def lease(db, agent, kinds, n=1, seconds=600, open_only=False, model=''):
-    """A disprove job is offered only to a model from another company than the one that made the finding,
-    so a caller that does not say what it is gets none."""
+def lease(db, agent, kinds, n=1, seconds=600, open_only=False, model='', second_only=False):
+    """A first check of a finding may go to any model, preferably not the one that made it. A second, independent
+    check is offered only to a model from another company. A caller that does not say what it is gets neither.
+    second_only takes only the independent checks, for the paid fallback model."""
     kinds = [k for k in kinds if k != 'disprove' or model]
     own = [r['detector'] for r in db.execute('select distinct detector from finding').fetchall() if model and family(r['detector']) == family(model)]
     token = secrets.token_hex(16)
@@ -38,9 +39,11 @@ def lease(db, agent, kinds, n=1, seconds=600, open_only=False, model=''):
               expires_at=now()+make_interval(secs=>%s)
             where id in (select id from job where kind=any(%s) and (status='queued' or (status='leased' and expires_at<now()))
                          and (not %s or payload->>'paper' in (select id from paper where lower(coalesce(licence,'')) ~ %s))
-                         and (kind<>'disprove' or payload->>'finding_id' in (select id::text from finding where status='unconfirmed' and detector<>all(%s)))
-                         order by priority desc, id for update skip locked limit %s)
-            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, kinds, open_only, OPEN_LICENCE, own, n)).fetchall()
+                         and (kind<>'disprove' or (payload->>'finding_id' in (select id::text from finding where status='unconfirmed'
+                                  and (payload->>'independent' is null or detector<>all(%s)))
+                              and (not %s or payload->>'independent' is not null)))
+                         order by priority desc, (kind='disprove' and payload->>'finding_id' in (select id::text from finding where detector=%s)), id for update skip locked limit %s)
+            returning id, kind, payload, lease_token, expires_at""", (token, agent, seconds, kinds, open_only, OPEN_LICENCE, own, second_only, model, n)).fetchall()
         for j in got: event(db, 'leased', j['id'], agent=agent, model=model)
         return got
 
@@ -213,8 +216,15 @@ def on_verify(db, p, result, model):
 def on_disprove(db, p, result, model):
     verdict = result.get('verdict')
     need(verdict in ('stands', 'disproved', 'cannot_tell'), 'bad verdict')
-    f = db.execute('select detector from finding where id=%s', (p['finding_id'],)).fetchone()
-    need(family(model) != family(f['detector']), 'a finding is checked by a model from a different company than the one that made it')
+    f = db.execute('select detector, severity from finding where id=%s', (p['finding_id'],)).fetchone()
+    if family(model) == family(f['detector']):
+        need(not p.get('independent'), 'this check needs a model from a different company than the one that made the finding')
+        reason = str(result.get('reason', ''))[:2000]
+        db.execute('update finding set same_family_verdict=%s, same_family_checker=%s, same_family_reason=%s, status=%s where id=%s',
+                   (verdict, model, reason, 'unconfirmed', p['finding_id']))       # recorded only, until this check is measured
+        if verdict == 'stands' and f['severity'] == 'high':      # only serious survivors are worth a second company's model
+            enqueue(db, 'disprove', f"{p['finding_id']}:independent", {**p, 'independent': True}, 0)
+        return {}
     status = {'stands': 'confirmed', 'disproved': 'dismissed'}.get(verdict, 'unconfirmed')
     db.execute('update finding set status=%s, checker=%s, check_reason=%s where id=%s',
                (status, model, str(result.get('reason', ''))[:2000], p['finding_id']))

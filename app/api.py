@@ -42,6 +42,7 @@ class Lease(BaseModel):
     n: int = Field(1, ge=1, le=50)
     seconds: int = Field(600, ge=30, le=3600)
     model: str = Field('', max_length=80)
+    second_only: bool = False
 class Beat(BaseModel):
     lease_token: str
 class Result(BaseModel):
@@ -66,7 +67,7 @@ def lease(body: Lease, x_agent_token: str = Header('')):
                   count(*) filter (where status='done' and done_at>now()-interval '1 day') today from job where leased_by=%s""", (name,)).fetchone()
             if held['holding'] >= CONTRIB_OPEN or held['today'] >= CONTRIB_DAILY:
                 raise HTTPException(429, 'contributor limit: 3 jobs held at once, 200 finished a day')
-        jobs = store.lease(db, name, body.kinds, 1 if outsider else body.n, body.seconds, open_only=outsider, model=body.model)
+        jobs = store.lease(db, name, body.kinds, 1 if outsider else body.n, body.seconds, open_only=outsider, model=body.model, second_only=body.second_only)
         return [{**j, 'not_model': j['payload'].get('not_model'), 'inputs': store.inputs(db, j),
                  'instructions': PROMPTS[j['kind']][1], 'schema': PROMPTS[j['kind']][2]} for j in jobs]
 
@@ -128,7 +129,7 @@ def claims(q: str = '', kind: str = '', paper: str = '', limit: int = 100, offse
     return rows(x_agent_token, """select c.sha256, c.kind, c.statement, c.quote, c.settles_by, c.reader_model, p.id paper, p.title paper_title,
           p.url paper_url, s.level read,
           (select coalesce(json_agg(json_build_object('severity', f.severity, 'category', f.category, 'explanation', f.explanation,
-              'by', f.detector, 'status', f.status, 'near', f.passage_sha256=c.passage_sha256 and f.start_byte is not null
+              'by', f.detector, 'status', f.status, 'same_family_check', f.same_family_verdict, 'near', f.passage_sha256=c.passage_sha256 and f.start_byte is not null
                   and f.start_byte < c.end_byte+3000 and f.end_byte > c.start_byte-3000) order by f.id), '[]') from finding f where f.paper_id=p.id and f.status<>'dismissed' and not %s) audit,
           (select k.verdict from claim_check k where k.claim_sha256=c.sha256 order by k.id desc limit 1) second_reader
         from claim c join paper p on p.id=c.paper_id join passage s on s.sha256=c.passage_sha256

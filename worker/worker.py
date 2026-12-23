@@ -60,10 +60,10 @@ def gemini(model, project, kind, inputs):
     try: return json.loads(''.join(p.get('text', '') for p in r['candidates'][0]['content']['parts'] if not p.get('thought'))), model, cost, None
     except (KeyError, IndexError, ValueError): return None, model, cost, 'unreadable answer'
 
-def run(kinds, max_jobs, max_usd, answer, call=http, model=''):
+def run(kinds, max_jobs, max_usd, answer, call=http, model='', second_only=False):
     done = spent = errors = 0
     while done < max_jobs and spent < max_usd and errors < 3:       # three in a row means something is broken, so stop
-        jobs = call('/jobs/lease', {'kinds': kinds, 'n': 1, **({'model': model} if model else {})})
+        jobs = call('/jobs/lease', {'kinds': kinds, 'n': 1, **({'model': model} if model else {}), **({'second_only': True} if second_only else {})})
         if not jobs: break
         j = jobs[0]; done += 1
         try:
@@ -81,7 +81,8 @@ def run(kinds, max_jobs, max_usd, answer, call=http, model=''):
 
 if __name__ == '__main__':
     ap = argparse.ArgumentParser(); ap.add_argument('--kinds', default='audit,extract,judge,confirm,verify')
-    ap.add_argument('--gemini', help='answer with this Gemini model instead of Claude'); ap.add_argument('--max-jobs', type=int, default=20); ap.add_argument('--max-usd', type=float, default=1.0); a = ap.parse_args()
+    ap.add_argument('--gemini', help='answer with this Gemini model instead of Claude')
+    ap.add_argument('--second-only', action='store_true', help='disprove only serious findings that survived a same-company check'); ap.add_argument('--max-jobs', type=int, default=20); ap.add_argument('--max-usd', type=float, default=1.0); a = ap.parse_args()
     import anthropic
     if os.environ.get('CLOUD_RUN_JOB'): os.environ['ID_TOKEN'] = cloud_run_token(os.environ['PIPELINE_URL'])
     # On Google Cloud, set VERTEX_PROJECT to bill model calls there. Otherwise the usual Anthropic credentials are used.
@@ -90,5 +91,5 @@ if __name__ == '__main__':
     else:
         client = anthropic.AnthropicVertex(project_id=vp, region=os.environ.get('VERTEX_REGION', 'global')) if vp else anthropic.Anthropic()
         answer = lambda k, i: claude(client, k, i)
-    n, usd = run(a.kinds.split(','), a.max_jobs, a.max_usd, answer, model=a.gemini or '')
+    n, usd = run(a.kinds.split(','), a.max_jobs, a.max_usd, answer, model=a.gemini or '', second_only=a.second_only)
     print(f'{n} jobs, ${usd:.2f}')

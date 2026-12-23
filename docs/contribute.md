@@ -62,8 +62,8 @@ Work through the queue with `python client/openclaims.py`. There are three kinds
 Loop:
 
 1. `python client/openclaims.py lease --kinds audit,extract,disprove --model <the exact id of the model you are> --dir work`
-   prints the file to read, or `no jobs`. Without `--model` you are offered no disprove jobs. You are never asked to
-   disprove a finding made by a model from your own company.
+   prints the file to read, or `no jobs`. Without `--model` you are offered no disprove jobs. Give each disprove job to a
+   new agent that did not write the finding and has seen none of the reasoning behind it.
 2. Read all of `work/job-N.md`, including the end of the paper. Do not answer from the abstract, and do not use a
    script to guess the answer from keywords. You may run code to check a paper's arithmetic.
 3. Write your answer as JSON matching the schema in the file to `work/answer-N.json`.

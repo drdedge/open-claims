@@ -167,7 +167,7 @@ def test_audit_comes_first_and_its_findings_reach_claims(db):
     assert j['inputs']['finding'] == 'too wide' or 'automatic check' in j['inputs']['finding']
     db.execute("update finding set detector='claude-x' where detector='m-audit'")
     mine = db.execute("select key::bigint id from job where kind='disprove' and payload->>'finding_id'=(select id::text from finding where detector='claude-x')").fetchone()
-    with pytest.raises(store.Refused): store.on_disprove(db, {'finding_id': mine['id']}, {'verdict': 'stands', 'reason': ''}, 'claude-y')
+    with pytest.raises(store.Refused): store.on_disprove(db, {'finding_id': mine['id'], 'independent': True}, {'verdict': 'stands', 'reason': ''}, 'claude-y')
     store.on_disprove(db, {'finding_id': mine['id']}, {'verdict': 'stands', 'reason': 'checked'}, 'gemini-helium')
     audit = c.get('/claims', headers=H).json()[0]['audit']
     assert ('overclaim', 'confirmed') in [(a['category'], a['status']) for a in audit]
@@ -202,7 +202,13 @@ def test_nobody_is_offered_their_own_companys_finding_and_activity_shows_who_did
     found = {'findings': [{'quote': 'every ell-graph is a suppressor of selection', 'category': 'overclaim', 'severity': 'high', 'explanation': 'w'}]}
     run(['audit'], 1, 1, lambda k, i: (found, 'gpt-6-astra', 0, None), client_call(c))
     lease = lambda model: c.post('/jobs/lease', json={'kinds': ['disprove'], 'model': model}, headers=H).json()
-    assert lease('gpt-6.3-astra') == [] and lease('') == []
+    assert lease('') == []
+    j = lease('gpt-6.3-astra')[0]                              # a first check by the same company is allowed
+    done = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gpt-6.3-astra', 'result': {'verdict': 'stands', 'reason': 'r'}}, headers=H)
+    assert done.status_code == 200
+    f = db.execute('select * from finding').fetchone()
+    assert f['status'] == 'unconfirmed' and f['same_family_verdict'] == 'stands' and f['checker'] is None
+    assert lease('gpt-6') == []                                # the second check is for another company only
     j = lease('gemini-helium')[0]
     r = c.post(f'/jobs/{j["id"]}/result', json={'lease_token': j['lease_token'], 'model': 'gpt-x', 'result': {'verdict': 'stands', 'reason': 'r'}}, headers=H)
     assert r.status_code == 422
