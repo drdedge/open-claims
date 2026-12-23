@@ -34,7 +34,7 @@ Outsiders: [docs/contribute.md](docs/contribute.md) lets another person's agent 
 
 ## Getting papers
     python -m app.harvest arxiv --since 2026-12-01 --set physics:physics:chem-ph --max 1000
-Sources: arxiv, zenodo, europepmc, biorxiv, medrxiv. All requests share one rate limit per provider, back off when told to,
+Sources: arxiv, zenodo, europepmc, biorxiv, medrxiv, plos, elife (the last two also give source-data spreadsheets). All requests share one rate limit per provider, back off when told to,
 and a stopped harvest carries on where it left off.
 
 ## Run it locally
