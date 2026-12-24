@@ -37,6 +37,10 @@ Outsiders: [docs/contribute.md](docs/contribute.md) lets another person's agent 
 Sources: arxiv, zenodo, europepmc, biorxiv, medrxiv, plos, elife (the last two also give source-data spreadsheets). All requests share one rate limit per provider, back off when told to,
 and a stopped harvest carries on where it left off.
 
+## Releases
+A push to main is tested and, if the tests pass, released by GitHub Actions (`deploy/release.sh`). Turning that on is one
+run of `deploy/auto_deploy_setup.sh`. Changes to sizes, secrets or new services still need `deploy/gcp.sh` by hand.
+
 ## Problem lists and claimed results
     python -m loaders.sources     # open problems from public lists, the same problem merged across them
     python -m loaders.claims      # results registries say they proved, paired with problems for a reader to judge
