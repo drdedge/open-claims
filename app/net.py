@@ -5,7 +5,7 @@ import time, urllib.error, urllib.parse, urllib.request
 UA = {'User-Agent': 'open-claims/0.1 (+https://github.com/drdedge/open-claims)'}
 # Seconds between requests. arXiv: 1 per 3 s, one connection. Zenodo guests: 60 a minute and 2000 an hour.
 INTERVAL = {'arxiv': 3.0, 'zenodo': 2.0, 'europepmc': 1.0, 'biorxiv': 1.0, 'lefttosolve': 1.0, 'figshare': 2.0, 'github': 3.0,
-            'plos-search': 6.0, 'isitsolved': 1.0, 'aixiv': 1.0, 'bbchallenge': 2.0, 'tcs500': 2.0, 'topp': 1.0, 'plos': 30.0, 'elife': 1.0}   # PLOS: search API 10 a minute; journal site robots.txt asks 30 s
+            'plos-search': 6.0, 'isitsolved': 1.0, 'aixiv': 1.0, 'bbchallenge': 2.0, 'tcs500': 2.0, 'topp': 1.0, 'oqp': 5.0, 'hexagon': 2.0, 'palomar': 1.0, 'plos': 30.0, 'elife': 1.0}   # PLOS: search API 10 a minute; journal site robots.txt asks 30 s
 HOSTS = {'export.arxiv.org': 'arxiv', 'arxiv.org': 'arxiv', 'oaipmh.arxiv.org': 'arxiv', 'zenodo.org': 'zenodo',
          'www.ebi.ac.uk': 'europepmc', 'api.biorxiv.org': 'biorxiv', 'lefttosolve.com': 'lefttosolve',
          'api.plos.org': 'plos-search', 'journals.plos.org': 'plos', 'plos-corpus-prod.storage.googleapis.com': 'plos',          # article XML redirects here
@@ -14,6 +14,7 @@ HOSTS = {'export.arxiv.org': 'arxiv', 'arxiv.org': 'arxiv', 'oaipmh.arxiv.org': 
          'api.figshare.com': 'figshare', 'ndownloader.figshare.com': 'figshare', 's3-eu-west-1.amazonaws.com': 'figshare',
          'isitsolved.com': 'isitsolved', 'aixiv.online': 'aixiv', 'wiki.bbchallenge.org': 'bbchallenge',
          'vaclavrozhon.github.io': 'tcs500', 'topp.openproblem.net': 'topp', 'raw.githubusercontent.com': 'github',
+         'openquantumproblems.com': 'oqp', 'hexagonmath.org': 'hexagon', 'data.palomar-registry.org': 'palomar',
          'api.github.com': 'github', 'codeload.github.com': 'github'}
 MAX_BYTES, MAX_WAIT = 40_000_000, 900
 

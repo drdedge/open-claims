@@ -6,11 +6,12 @@ import math, re, urllib.parse
 from collections import Counter, defaultdict
 from .match import terms
 
-ORDER = ('lts', 'cs', 'tcs500', 'isitsolved', 'topp', 'aixiv', 'bbchallenge')   # whose record stands for the group
+# new lists go on the end, so an entry already loaded keeps standing for its problem
+ORDER = ('lts', 'cs', 'tcs500', 'isitsolved', 'topp', 'aixiv', 'bbchallenge', 'chemistry', 'oqp', 'physics')   # whose record stands for the group
 
 # an address that points at one problem, not at a list or a paper
 ENTRY = re.compile(r'^(topp\.openproblem\.net/p\d+|aixiv\.online/problems/[^/]+|isitsolved\.com/open/[^/]+|'
-                   r'erdosproblems\.com/\d+|openproblemgarden\.org/op/[^/]+|wiki\.bbchallenge\.org/wiki/[0-9a-z_-]{20,}|'
+                   r'erdosproblems\.com/\d+|openproblemgarden\.org/op/[^/]+|openquantumproblems\.com/p/\w+|wiki\.bbchallenge\.org/wiki/[0-9a-z_-]{20,}|'
                    r'vaclavrozhon\.github\.io/tcs500/#tcs-\d+)$')
 GENERIC = {'open problem', 'conjecture'}
 

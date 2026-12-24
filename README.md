@@ -37,6 +37,12 @@ Outsiders: [docs/contribute.md](docs/contribute.md) lets another person's agent 
 Sources: arxiv, zenodo, europepmc, biorxiv, medrxiv, plos, elife (the last two also give source-data spreadsheets). All requests share one rate limit per provider, back off when told to,
 and a stopped harvest carries on where it left off.
 
+## Problem lists and claimed results
+    python -m loaders.sources     # open problems from public lists, the same problem merged across them
+    python -m loaders.claims      # results registries say they proved, paired with problems for a reader to judge
+A claimed result never changes a problem's status. Physics Commons and Open Quantum Problems text is CC BY 4.0, from
+OpenRSI Foundation and openquantumproblems.com; each stored claim keeps its own licence.
+
 ## Run it locally
     pip install -r requirements.txt pytest httpx
     export DATABASE_URL=postgresql://... AGENT_TOKENS=worker:some-long-secret READ_TOKENS=viewer:another-secret

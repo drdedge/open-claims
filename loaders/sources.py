@@ -3,8 +3,8 @@
 usage: python -m loaders.sources [--out DIR] [--only tcs500,topp]
 
 Each list has one reader that returns records; nothing here copies a list into the repository. Every address fetched
-is kept in the cache folder, so a stopped run carries on and nothing is asked for twice."""
-import argparse, csv, hashlib, html, io, json, os, pathlib, re, urllib.parse
+is kept in the cache folder for a day, so a stopped run carries on without asking again and a later run sees what changed."""
+import argparse, csv, hashlib, html, io, json, os, pathlib, re, time, urllib.parse
 from app import db as database, net, reconcile
 from app.match import add_problems, rebuild_df
 
@@ -13,14 +13,16 @@ AIXIV_CS = ('cs.',)
 ISIT_CS = {'cryptography', 'complexity', 'algorithms', 'coding-information', 'logic', 'learning-theory', 'computability',
            'automata', 'discrete-geometry', 'quantum', 'optimization-games'}
 
+MAX_AGE = 86400
+
 class Fetch:
     def __init__(self, cache, db=None, get=None):
         self.cache = pathlib.Path(cache); self.cache.mkdir(parents=True, exist_ok=True)
         self.gate, self.get = net.Gate(db), get or net.get
 
-    def __call__(self, url):
+    def __call__(self, url, fresh=False):
         f = self.cache / hashlib.sha256(url.encode()).hexdigest()
-        if f.exists(): return f.read_text('utf-8')
+        if not fresh and f.exists() and time.time() - f.stat().st_mtime < MAX_AGE: return f.read_text('utf-8')
         raw = self.get(url, self.gate).decode('utf-8', 'replace')
         tmp = f.with_suffix('.part'); tmp.write_text(raw, 'utf-8'); tmp.replace(f)
         return raw
@@ -105,7 +107,40 @@ def topp(get):
                      'solved' if solved else 'open' if re.match(r'open\b', said, re.I) else 'claimed', ['Computational geometry'],
                      re.findall(r'href=[\'"](https?://(?:arxiv\.org|doi\.org)/[^\'"]+)', page), [f'topp-{n}'], note=said[:300])
 
-READERS = {'cs': lts_cs, 'tcs500': tcs500, 'isitsolved': isitsolved, 'bbchallenge': holdouts, 'aixiv': aixiv, 'topp': topp}
+def lts_chemistry(get):
+    listed = json.loads(get('https://raw.githubusercontent.com/lefttosolve2/open-math-agents/main/content/chemistry/problems.json'))
+    state = {p['id']: p.get('status') for p in json.loads(get(LTS + '/api/chemistry'))['problems']}
+    for p in listed['problems']:
+        yield record('chemistry', p['id'], p['title'], p['statement'], f"{LTS}/chemistry/p/{p['id']}",
+                     'open' if state.get(p['id'], 'open') == 'open' else 'solved', [p.get('field')], p.get('sources') or [])
+
+def markdown_links(text):
+    return [u.rstrip('.,;') for u in re.findall(r'https?://[^\s)\]"<>]+', text)]
+
+def oqp(get):
+    """openquantumproblems.com, from the one-file version it publishes for agents (CC BY 4.0)."""
+    for part in re.split(r'^## (?=[A-Z]+\d+ · )', get('https://openquantumproblems.com/llms-full.txt'), flags=re.M)[1:]:
+        head, _, body = part.partition('\n')
+        ident, title = head.split(' · ', 1)
+        section = {m[1]: m[2].strip() for m in re.finditer(r'^### ([^\n]+)\n(.*?)(?=^##|^# |\Z)', body, re.M | re.S)}
+        said = re.search(r'Status: ([A-Za-z ]+)\.', body)
+        said = said[1].lower() if said else ''
+        claimed = markdown_links(section.get('Claimed solution', ''))
+        yield record('oqp', ident.lower(), title, section.get('Statement') or title, f'https://openquantumproblems.com/p/{ident}',
+                     {'open': 'open', 'improved': 'open', 'solved': 'solved'}.get(said, 'claimed'), ['Quantum'], [],
+                     claims=claimed)
+
+def physics_commons(get):
+    """OpenRSI Physics Commons (text CC BY 4.0). Its list carries a short summary; the full statement is on its site."""
+    listed = json.loads(get('https://raw.githubusercontent.com/OpenRSI-Foundation/physics-commons/main/problems/index.json'))
+    for p in listed['problems']:
+        said = p['status']
+        yield record('physics', p['id'].lower(), p['title'], p.get('summary') or p['title'], p['page'],
+                     'solved' if said == 'solved' else 'claimed' if said in ('solved by AI', 'disputed') else 'open',
+                     [p.get('field'), p.get('subfield')], p.get('sources') or [], note=said)
+
+READERS = {'cs': lts_cs, 'tcs500': tcs500, 'isitsolved': isitsolved, 'bbchallenge': holdouts, 'aixiv': aixiv, 'topp': topp,
+           'chemistry': lts_chemistry, 'oqp': oqp, 'physics': physics_commons}
 
 def gather(get, only=None):
     """{source: records}. A list that fails is named and left out; the others still load."""

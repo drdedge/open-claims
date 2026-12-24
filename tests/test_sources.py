@@ -55,3 +55,31 @@ def test_loading_twice_adds_each_problem_once():
         for _ in range(2): sources.load(db, recs)
         assert [r['id'] for r in db.execute('select id from problem order by id')] == ['b2-tcs-0771', 'mine', 'p1']
         assert {r['source_id']: r['problem_id'] for r in db.execute('select * from problem_source')} == {'topp-9': 'p1', 'mine': 'mine', 'tcs-0771': 'b2-tcs-0771'}
+
+def test_chemistry_and_claim_readers(tmp_path):
+    from loaders import claims
+    oqp = ('# Area\n\n## M1 · Ionization conjecture\n\nURL: https://openquantumproblems.com/p/M1\nArea: A. Status: Claimed solved. Horizon: Sharp.\n\n'
+           '### Statement\n\nBound the electrons.\n\n### Claimed solution\n\n[paper](https://hexagonmath.org/abs/2612.00001v2)\n\n'
+           '## A research note\n\ntext\n')
+    one = list(sources.oqp(lambda url: oqp))
+    assert [(r['id'], r['status'], r['statement'], r['claims']) for r in one] == [
+        ('m1', 'claimed', 'Bound the electrons.', ['https://hexagonmath.org/abs/2612.00001v2'])]
+    table = '| Study | How | Result |\n|---|---|---|\n| [`lj8`](studies/lj8/) · [PDF](studies/lj8/m.pdf) | Lean | Eight particles, $|x|$ |\n'
+    assert [(c['id'], c['title']) for c in claims.formalchem(lambda url: table)] == [('lj8', 'Eight particles, $|x|$')]
+    contents = '<td>\n\n<a name="family-002"></a>**002. The formula.** Proves it\nfor every curve.\n\n</td>\n\n[A](preprints/a/a.pdf)\n'
+    assert [(c['id'], c['title'], c['refs']) for c in claims.openai_math(lambda url: contents)] == [
+        ('002', 'The formula', ['https://github.com/openai/math/blob/main/preprints/a/a.pdf'])]
+
+def test_a_claim_is_paired_with_a_problem_but_nothing_else_changes():
+    from loaders import claims
+    cs = [claims.claim('hexagon', '2612.00001', 'Excess charge', 'uniform bound', 'https://hexagonmath.org/2612.00001'),
+          claims.claim('openaimath', '001', 'Helium dianion does not bind', 'a helium nucleus binds at most three electrons',
+                       'https://github.com/openai/math/blob/main/preprints/h/h.pdf'),
+          claims.claim('palomar', 'P-1', 'Unrelated', 'tournament matrices', 'https://palomar-registry.org/entry?id=P-1&version=1')]
+    problems = [('oqp:m1', 'Ionization', 'how many electrons bind', ['https://hexagonmath.org/abs/2612.00001v2', 'https://arxiv.org/abs/1009.2367']),
+                ('chemistry:he', 'Helium dianion', 'can a helium nucleus bind four electrons, a dianion', [])]
+    found = claims.candidates(problems, cs, alike=0.2)
+    assert found[('hexagon', '2612.00001', 'oqp:m1')] == ('cited', 1.0)
+    assert found[('openaimath', '001', 'chemistry:he')][0] == 'alike'
+    assert not [k for k in found if k[1] == 'P-1']
+    assert claims.key('https://arxiv.org/abs/1009.2367') == '' and claims.key('https://github.com/a/b') == 'github.com/a/b'
