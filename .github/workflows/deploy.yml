@@ -1,0 +1,43 @@
+# Tests every push; releases main to Cloud Run when they pass. No key is stored anywhere: Google trusts this
+# one workflow on this repository's main branch (set up once by deploy/auto_deploy_setup.sh).
+name: deploy
+on:
+  push:
+    branches: [main, 'claude/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env: { POSTGRES_PASSWORD: test }
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with: { python-version: '3.13' }
+      - run: pip install -r requirements.txt pytest httpx
+      - run: python -m pytest -q
+        env: { TEST_DATABASE_URL: 'postgresql://postgres:test@localhost:5432/postgres' }
+  release:
+    needs: test
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency: { group: release, cancel-in-progress: false }
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: open-claims-2612
+          workload_identity_provider: projects/489788347601/locations/global/workloadIdentityPools/github/providers/open-claims
+          service_account: claims-deploy@open-claims-2612.iam.gserviceaccount.com
+      - run: bash deploy/release.sh
