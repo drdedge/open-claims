@@ -42,6 +42,8 @@ A push to main is tested and, if the tests pass, released by GitHub Actions (`de
 run of `deploy/auto_deploy_setup.sh`. Changes to sizes, secrets or new services still need `deploy/gcp.sh` by hand.
 
 ## Problem lists and claimed results
+`bash deploy/import_lists.sh` starts all of this in the cloud. Or run them here:
+
     python -m loaders.sources     # open problems from public lists, the same problem merged across them
     python -m loaders.claims      # results registries say they proved, paired with problems for a reader to judge
 A claimed result never changes a problem's status. Physics Commons and Open Quantum Problems text is CC BY 4.0, from
